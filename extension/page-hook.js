@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 286;
+  const HOOK_VER = 287;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -54,6 +54,8 @@
     ratioToBps,
     pctToBps,
     compactBasketSymbol,
+    compactStemSymbol,
+    sameSymbol,
     basketSymbolMatchesDom,
     normalizeCardMarkHandle,
     isGeniusFunSuffix,
@@ -1773,7 +1775,7 @@
     if (!sym) {
       const icon = String(t.logo || t.icon || t.image || t.img || "");
       const m = icon.match(/\/quotes\/([^./?#]+)/i);
-      if (m) sym = m[1];
+      if (m) sym = compactStemSymbol(m[1]);
     }
     if (!sym && address) sym = symbolFromKnownStockAddress(address);
     if (!sym && !multi && address) sym = symbolFromKnownStockAddress(address);
@@ -2376,8 +2378,9 @@
     const seen = new Set();
     const pushSym = (raw) => {
       const sym = compactBasketSymbol(raw);
-      if (!sym || sym === "BNB" || seen.has(sym)) return;
-      seen.add(sym);
+      const key = sym.toUpperCase();
+      if (!sym || sym === "BNB" || seen.has(key)) return;
+      seen.add(key);
       syms.push(sym);
     };
     if (source === "debot") {
@@ -2386,7 +2389,7 @@
       ).forEach((img) => {
         const src = img.currentSrc || img.getAttribute("src") || "";
         const fromPath = src.match(/\/(?:bstocks|coin)\/([^./?#]+)/i);
-        if (fromPath) pushSym(fromPath[1]);
+        if (fromPath) pushSym(compactStemSymbol(fromPath[1]));
         else pushSym(img.getAttribute("alt") || "");
       });
       return syms;
@@ -2396,7 +2399,7 @@
     tax.querySelectorAll('img[src*="/quotes/"], img[src*="/static/quotes/"]').forEach((img) => {
       const src = img.currentSrc || img.getAttribute("src") || "";
       const m = src.match(/\/quotes\/([^./?#]+)/i);
-      if (m) pushSym(m[1]);
+      if (m) pushSym(compactStemSymbol(m[1]));
     });
     return syms;
   }
@@ -2942,7 +2945,7 @@
           divAddr === WBNB_ADDR ||
           divAddr === "0x0000000000000000000000000000000000000000";
         // 任意分红币：拉丁 ticker 或中文名都可以；WBNB 不要用发射中文名冒充。
-        if (fromTal && fromTalCompact && (fromTalCompact !== selfCompact || !nativeDiv)) {
+        if (fromTal && fromTalCompact && (!sameSymbol(fromTalCompact, selfCompact) || !nativeDiv)) {
           dividend_symbol = fromTal;
         }
       }
@@ -3420,7 +3423,7 @@
           divAddr === "0x0000000000000000000000000000000000000000";
         const selfCompact = compactBasketSymbol(selfSym);
         const extraCompact = compactBasketSymbol(extraName);
-        if (extraName && (!nativeDiv || extraCompact !== selfCompact)) {
+        if (extraName && (!nativeDiv || !sameSymbol(extraCompact, selfCompact))) {
           dividend_symbol = extraName;
         }
       }
@@ -3437,7 +3440,7 @@
           divAddr === WBNB_ADDR ||
           divAddr === "0x0000000000000000000000000000000000000000";
         if (fromAddr) dividend_symbol = fromAddr;
-        else if (bsym && compactBasketSymbol(bsym) !== selfCompact && !nativeDiv) {
+        else if (bsym && !sameSymbol(bsym, selfCompact) && !nativeDiv) {
           dividend_symbol = bsym;
         }
       }
@@ -5414,11 +5417,10 @@
       if (/\/static\/lpp\//i.test(src)) continue;
       const m = src.match(/\/quotes\/([^./?#]+)/i);
       if (!m) continue;
-      let file = String(m[1] || "")
+      // 文件名没有大小写信息，沿用大写；0.9.19 起不再剥版本号（XAUT0 原样显示）
+      const file = String(m[1] || "")
         .toUpperCase()
         .replace(/[^A-Z0-9]/g, "");
-      const ver = file.match(/^([A-Z]{2,8})\d+$/);
-      if (ver) file = ver[1];
       const sym = compactBasketSymbol(file);
       if (sym) return sym;
     }
@@ -5491,7 +5493,7 @@
     if (img) {
       const src = img.currentSrc || img.getAttribute("src") || "";
       const m = src.match(/\/quotes\/([^./?#]+)/i);
-      if (m) return compactBasketSymbol(m[1]);
+      if (m) return compactStemSymbol(m[1]);
     }
     // BNB/WBNB 分红：GMGN 用 external-res 或 BNB 图标，无 /static/quotes/
     const hasReferral = tax.querySelector(
@@ -5516,13 +5518,13 @@
     if (img) {
       const alt = String(img.getAttribute("alt") || "").trim();
       const name = alt.replace(/\s*(流动池|池子)\s*$/u, "").trim();
-      if (name && /^[A-Za-z0-9]{1,12}$/.test(name)) return name.toUpperCase();
+      if (name && /^[A-Za-z0-9]{1,12}$/.test(name)) return compactBasketSymbol(name);
     }
     const aria = pool.getAttribute("aria-label") || "";
     const part = aria
       .replace(/\s*(流动池|池子)\s*$/u, "")
       .trim();
-    if (part && /^[A-Za-z0-9]{1,12}$/.test(part)) return part.toUpperCase();
+    if (part && /^[A-Za-z0-9]{1,12}$/.test(part)) return compactBasketSymbol(part);
     return "";
   }
 
@@ -5541,7 +5543,7 @@
       if (!entry.dividend_symbol && entry.dividend_bps > 0 && divSym) {
         const dtsLen = coerceDividendTokenList(tal && tal.dividend_tokens).length;
         const leftoverInner =
-          (poolSym && poolSym !== "BNB" && divSym !== poolSym && divSym !== "BNB") ||
+          (poolSym && poolSym !== "BNB" && !sameSymbol(divSym, poolSym) && divSym !== "BNB") ||
           (infos.length > 0 && tal && dtsLen > 0 && !innerMatchesTal) ||
           (infos.length > 0 && dtsLen === 0 && infos.some((t) => t && t.address));
         if (!leftoverInner) entry.dividend_symbol = divSym;

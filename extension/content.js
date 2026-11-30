@@ -4,6 +4,11 @@
   if (!Core) return;
   const {
     compactBasketSymbol,
+    compactStemSymbol,
+    symbolKey,
+    sameSymbol,
+    legacyStrippedKey,
+    preferCasedSymbol,
     basketSymbolMatchesDom,
     normalizeCardMarkHandle,
     isGeniusFunSuffix,
@@ -931,7 +936,7 @@
     if (addr && qTok && addr === qTok && !quoteTokenLooksNative(qTok)) return true;
     const aSym = compactBasketSymbol(row.symbol);
     const qSym = compactBasketSymbol(entry.quote_symbol || "");
-    if (aSym && qSym && aSym === qSym && !quoteSymbolLooksNative(qSym)) return true;
+    if (aSym && qSym && sameSymbol(aSym, qSym) && !quoteSymbolLooksNative(qSym)) return true;
     return false;
   }
 
@@ -1111,10 +1116,10 @@
     if (!inner) return true;
     if (isTrustedStockVault(entry)) return false;
     const cur = compactBasketSymbol(entry?.dividend_symbol || "");
-    if (cur && cur !== "BNB" && inner !== cur && !basketSymbolMatchesDom(inner, cur)) {
+    if (cur && cur !== "BNB" && !sameSymbol(inner, cur) && !basketSymbolMatchesDom(inner, cur)) {
       return true;
     }
-    if (outer && outer !== "BNB" && inner !== outer && inner !== "BNB") return true;
+    if (outer && outer !== "BNB" && !sameSymbol(inner, outer) && inner !== "BNB") return true;
     if (
       dividendPayoutLooksNative(entry) &&
       inner &&
@@ -1187,10 +1192,10 @@
     const q = compactDisplaySymbol(entry.quote_symbol || "");
     const needTax =
       onThisKline &&
-      (!entry.tax_symbol || compactDisplaySymbol(entry.tax_symbol) === q);
+      (!entry.tax_symbol || sameSymbol(entry.tax_symbol, q));
     const needDiv =
       selfDiv &&
-      (!entry.dividend_symbol || compactDisplaySymbol(entry.dividend_symbol) === q);
+      (!entry.dividend_symbol || sameSymbol(entry.dividend_symbol, q));
     if (!needTax && !needDiv) return entry;
     const out = { ...entry };
     if (needTax) out.tax_symbol = named;
@@ -1225,8 +1230,8 @@
       );
       for (let i = 0; i < imgs.length; i += 1) {
         const stem = compactBasketSymbol(gmgnQuotesStemFromImg(imgs[i]));
-        if (!stem || stem === "BNB" || seen.has(stem)) continue;
-        seen.add(stem);
+        if (!stem || stem === "BNB" || seen.has(symbolKey(stem))) continue;
+        seen.add(symbolKey(stem));
         stems.push(stem);
       }
       if (stems.length === 1) quote = stems[0];
@@ -1246,7 +1251,7 @@
           ? text
           : "";
     if (!poolPart) return true;
-    return !poolPart.includes(want);
+    return !poolPart.toUpperCase().includes(String(want).toUpperCase());
   }
 
   /** 徽章已画出非 BNB 底池（🦋SPCX 等）— 稳定卡不必再扫 quotes 图 */
@@ -1335,7 +1340,7 @@
       return true;
     }
     if (!cur || cur === "BNB" || dividendPayoutLooksNative(entry)) return true;
-    return cur !== taxDiv;
+    return !sameSymbol(cur, taxDiv);
   }
 
   function enrichEntrySymbolsFromDom(card, entry, expectedTok) {
@@ -1368,7 +1373,7 @@
       const selfTok = String(want || out.address || "").toLowerCase();
       const divTok = String(out.dividend_token || out.top_payout_token || "").toLowerCase();
       const selfDiv = Boolean(divTok && selfTok && divTok === selfTok);
-      if (selfDiv && outer && compactBasketSymbol(divFromTax) === outer) {
+      if (selfDiv && outer && sameSymbol(divFromTax, outer)) {
         // Tax 内图其实是底池芯片，不能写进自分红。
       } else {
       const leftoverInner = taxInnerUntrustedAsDividend(divFromTax, outer, out);
@@ -1378,14 +1383,19 @@
       if (
         !leftoverInner &&
         (!cur ||
-          (dividendPayoutLooksNative(out) && divFromTax !== "BNB" && divFromTax !== cur) ||
+          (dividendPayoutLooksNative(out) && divFromTax !== "BNB" && !sameSymbol(divFromTax, cur)) ||
           (curCjk && taxLatin && divFromTax !== "BNB") ||
-          (cur && cur !== "BNB" && divFromTax !== cur && (!outer || divFromTax === outer)))
+          (cur &&
+            cur !== "BNB" &&
+            !sameSymbol(divFromTax, cur) &&
+            (!outer || sameSymbol(divFromTax, outer))) ||
+          // ≤0.9.18 缓存里剥过的旧名（NVDA / XAUT）升级成 Tax 图上的完整名，否则 mismatch 每轮重挂
+          (cur && !sameSymbol(divFromTax, cur) && basketSymbolMatchesDom(divFromTax, cur)))
       ) {
         out.dividend_symbol = divFromTax;
         if (out.top_payout_symbol) {
           const topCur = compactBasketSymbol(out.top_payout_symbol);
-          if (!topCur || topCur === "BNB" || topCur === cur) {
+          if (!topCur || topCur === "BNB" || sameSymbol(topCur, cur)) {
             out.top_payout_symbol = divFromTax;
           }
         } else {
@@ -9340,7 +9350,7 @@
   }
 
   // 必须等于 page-hook.js HOOK_VER（打包脚本会校验），否则每页都会重复注入 page-hook。
-  const PAGE_HOOK_VER = "286";
+  const PAGE_HOOK_VER = "287";
   const PAGE_HOOK_INJECT_LOCK_ATTR = "data-flap-page-hook-inject-at";
   let pageHookBgInjectSent = false;
 
@@ -15120,10 +15130,10 @@
           prev.tax_symbol || prev.dividend_symbol || ""
         );
         if (!entry.tax_symbol && prev.tax_symbol) entry.tax_symbol = prev.tax_symbol;
-        if (prevSelf && prevSelf !== qSym && (!nextDiv || nextDiv === qSym)) {
+        if (prevSelf && !sameSymbol(prevSelf, qSym) && (!nextDiv || sameSymbol(nextDiv, qSym))) {
           entry.dividend_symbol = prev.tax_symbol || prev.dividend_symbol;
         }
-        if (compactDisplaySymbol(entry.top_payout_symbol || "") === qSym && qSym) {
+        if (qSym && sameSymbol(entry.top_payout_symbol || "", qSym)) {
           entry.top_payout_symbol = entry.dividend_symbol || "";
         }
       }
@@ -15642,20 +15652,10 @@
   }
 
   /**
-   * 紧凑展示符号：拉丁/中文最多 6 字（GENIUS 不再截成 GENI）。
+   * 紧凑展示符号：与 fee-core compactBasketSymbol 同规则（保留实际字符与大小写，最多 6 字）。
    */
   function compactDisplaySymbol(symbol) {
-    const s = String(symbol || "").trim();
-    if (!s) return "";
-    // 保留 CJK + 字母数字（去空格/标点）
-    const cleaned = s.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "");
-    if (!cleaned) return "";
-    if (/[\u4e00-\u9fff]/.test(cleaned)) {
-      return cleaned.length > 6 ? cleaned.slice(0, 6) : cleaned;
-    }
-    const raw = cleaned.toUpperCase();
-    if (raw === "WBNB") return "BNB";
-    return raw.length > 6 ? raw.slice(0, 6) : raw;
+    return compactBasketSymbol(symbol);
   }
 
   function hostFeeAllocationBps(entry) {
@@ -15917,9 +15917,9 @@
     const q = compactDisplaySymbol(
       (entry && entry.quote_symbol) || quoteHint || ""
     );
-    if (q && compactDisplaySymbol(shown) === q) return "";
+    if (q && sameSymbol(shown, q)) return "";
     const div = compactDisplaySymbol((entry && entry.dividend_symbol) || "");
-    if (div && compactDisplaySymbol(shown) === div && compactDisplaySymbol(tax) !== div) {
+    if (div && sameSymbol(shown, div) && !sameSymbol(tax, div)) {
       return "";
     }
     return shown;
@@ -16055,18 +16055,19 @@
       if (symbol.length > MAX_QUOTE_SYMBOL_LEN) {
         symbol = symbol.slice(0, MAX_QUOTE_SYMBOL_LEN);
       }
-      // Pure latin → uppercase for consistency (BNB, BTCB).
-      if (/^[A-Za-z0-9]+$/.test(symbol)) symbol = symbol.toUpperCase();
-      if (symbol === "BSC" || symbol === "LOGO") return "";
+      // 0.9.19：保留代币实际大小写（xTENCENT）；原生报价（BNB/BTCB/USDT）统一大写。
+      if (REAL_POOL_QUOTE_SYMS.has(symbol.toUpperCase())) symbol = symbol.toUpperCase();
+      if (/^(BSC|LOGO)$/i.test(symbol)) return "";
       return symbol;
     }
 
-    symbol = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    symbol = symbol.replace(/[^A-Za-z0-9]/g, "");
     if (!symbol) return "";
     if (symbol.length > MAX_QUOTE_SYMBOL_LEN) {
       symbol = symbol.slice(0, MAX_QUOTE_SYMBOL_LEN);
     }
-    if (symbol === "BSC" || symbol === "LOGO") return "";
+    if (REAL_POOL_QUOTE_SYMS.has(symbol.toUpperCase())) symbol = symbol.toUpperCase();
+    if (/^(BSC|LOGO)$/i.test(symbol)) return "";
     return symbol;
   }
 
@@ -16117,23 +16118,17 @@
     return isTrustedStockVault(entry);
   }
 
-  /** 徽章底池文案：原生报价保持 BNB/USD1/BTCB；Flap 尾缀 B（SPCXB）剥成 SPCX。 */
+  /** 徽章底池文案：原生报价保持 BNB/USD1/BTCB；其它显示实际字符（SPCXB、XAUt0，最多 6 字）。 */
   function formatPoolQuoteSymbol(sym) {
     const shown = displayPoolQuoteSymbol(sym);
     if (!shown) return "";
-    if (isRealPoolQuoteSymbol(shown)) return displayPoolQuoteSymbol(shown);
-    const compact = compactBasketSymbol(shown) || shown;
-    const ver = String(compact).match(/^([A-Z]{2,8})\d+$/);
-    return ver ? ver[1] : compact;
+    if (isRealPoolQuoteSymbol(shown)) return displayPoolQuoteSymbol(shown).toUpperCase();
+    return compactBasketSymbol(shown) || shown;
   }
 
-  /** GMGN `/quotes/xaut0.png` 一类带版本号的文件名 → XAUT */
+  /** GMGN `/quotes/xaut0.png` 文件名 → XAUT0（文件名没有大小写，目录 title 优先） */
   function quoteSymbolFromQuotesFilename(name) {
-    const raw = normalizeQuoteSymbol(name, { allowCjk: true });
-    if (!raw) return "";
-    if (isRealPoolQuoteSymbol(raw)) return raw;
-    const m = raw.match(/^([A-Z]{2,8})\d+$/);
-    return m ? m[1] : raw;
+    return normalizeQuoteSymbol(String(name || "").toUpperCase(), { allowCjk: true });
   }
 
   function ingestGmgnQuotesCatalog(json) {
@@ -16260,7 +16255,7 @@
     // 只认本卡篮子/分红符号（虚拟列表残留内图），不靠全球股票名单。
     if (stockChipMatchesBasket(s, entry)) return true;
     const div = compactBasketSymbol(entry && entry.dividend_symbol);
-    return Boolean(div && s === div);
+    return Boolean(div && sameSymbol(s, div));
   }
 
   function vaultDefaultPoolQuote(card) {
@@ -16593,7 +16588,8 @@
       const src = img.currentSrc || img.getAttribute("src") || "";
       const fromPath = src.match(/\/(?:coin|bstocks)\/([^./?#]+)/i);
       if (fromPath) {
-        const sym = normalizeQuoteSymbol(fromPath[1], { allowCjk: true });
+        // 文件名没有大小写信息，沿用大写
+        const sym = normalizeQuoteSymbol(String(fromPath[1]).toUpperCase(), { allowCjk: true });
         if (sym) return sym;
       }
     }
@@ -16633,8 +16629,8 @@
     const seen = new Set();
     const pushSym = (raw) => {
       const sym = compactBasketSymbol(raw);
-      if (!sym || sym === "BNB" || seen.has(sym)) return;
-      seen.add(sym);
+      if (!sym || sym === "BNB" || seen.has(symbolKey(sym))) return;
+      seen.add(symbolKey(sym));
       syms.push(sym);
     };
     if (isDebotHost()) {
@@ -16645,7 +16641,7 @@
         .forEach((img) => {
           const src = img.currentSrc || img.getAttribute("src") || "";
           const fromPath = src.match(/\/(?:bstocks|coin)\/([^./?#]+)/i);
-          if (fromPath) pushSym(fromPath[1]);
+          if (fromPath) pushSym(compactStemSymbol(fromPath[1]));
           else pushSym(img.getAttribute("alt") || "");
         });
       taxBasketDomCache.set(card, { tok, at: now, syms });
@@ -16700,11 +16696,11 @@
     return fallback || "";
   }
 
-  /** 匹配键：保留 QQQB；WBNB→BNB；CJK/拉丁截到徽章用量。 */
+  /** 匹配键（大写，不分大小写）：保留 QQQB；WBNB→BNB；CJK/拉丁截到徽章用量。 */
   function normalizeStyleMatch(raw) {
     const shown = formatPoolQuoteSymbol(raw);
-    if (shown) return shown;
-    return normalizeQuoteSymbol(raw, { allowCjk: true });
+    if (shown) return shown.toUpperCase();
+    return normalizeQuoteSymbol(raw, { allowCjk: true }).toUpperCase();
   }
 
   function normalizeStyleAlias(raw) {
@@ -16752,6 +16748,17 @@
     if (d) keys.add(d);
     const b = compactBasketSymbol(sym);
     if (b) keys.add(b);
+    // 0.9.19：键统一大写；≤0.9.18 存的规则是剥过尾缀 B / 版本号的名（NVDAB→NVDA、XAUT0→XAUT），仍能命中。
+    [...keys].forEach((k) => {
+      const u = String(k || "").toUpperCase();
+      keys.delete(k);
+      if (!u) return;
+      keys.add(u);
+      // 原生 / 稳定币报价（USD1、BTCB）不扩展，避免 USD1 命中 USD 规则
+      if (REAL_POOL_QUOTE_SYMS.has(u)) return;
+      const legacy = legacyStrippedKey(u);
+      if (legacy) keys.add(legacy);
+    });
     if (keys.has("WETH") || keys.has("ETH")) {
       keys.add("ETH");
       keys.add("WETH");
@@ -16789,7 +16796,7 @@
       if (!r || r.enabled === false) continue;
       const match = normalizeStyleMatch(r.match || r.name);
       if (match && keys.has(match)) return r;
-      const shown = compactDisplaySymbol(match);
+      const shown = symbolKey(match);
       if (shown && shown !== match && keys.has(shown)) return r;
     }
     return null;
@@ -19836,7 +19843,7 @@
     if (
       prevDiv &&
       nextDiv &&
-      prevDiv !== nextDiv &&
+      !sameSymbol(prevDiv, nextDiv) &&
       !dividendSymbolLooksUnresolved(entry.dividend_symbol) &&
       !dividendPayoutLooksNative(entry)
     ) {
@@ -19895,8 +19902,8 @@
       pb > 0 &&
       pb === nb
     ) {
-      const prevSyms = basketDisplaySymbols(prev.basket_assets).sort().join(",");
-      const nextSyms = basketDisplaySymbols(entry.basket_assets).sort().join(",");
+      const prevSyms = basketDisplaySymbols(prev.basket_assets).map(symbolKey).sort().join(",");
+      const nextSyms = basketDisplaySymbols(entry.basket_assets).map(symbolKey).sort().join(",");
       if (prevSyms && nextSyms && prevSyms !== nextSyms) return false;
     }
     if (entry.source_host && !prev.source_host) {
@@ -19918,8 +19925,7 @@
       prev.source_host &&
       entry.dividend_symbol &&
       prev.dividend_symbol &&
-      compactDisplaySymbol(entry.dividend_symbol) !==
-        compactDisplaySymbol(prev.dividend_symbol)
+      !sameSymbol(entry.dividend_symbol, prev.dividend_symbol)
     ) {
       return true;
     }
@@ -19951,7 +19957,7 @@
         curQ === GENIUS_NATIVE_QUOTE &&
         nextQ === "BNB";
       if (!nextQ || (quoteSymbolLooksNative(nextQ) && !geniusBncbToBnb)) continue;
-      if (curQ === nextQ && (!nextTok || nextTok === (prev.quote_token || ""))) continue;
+      if (sameSymbol(curQ, nextQ) && (!nextTok || nextTok === (prev.quote_token || ""))) continue;
       const prevFakeBncb =
         curQ === GENIUS_NATIVE_QUOTE &&
         (geniusBncbToBnb ||
@@ -19966,7 +19972,7 @@
       if (
         !quoteSymbolLooksNative(prev.quote_symbol) &&
         curQ &&
-        curQ !== nextQ &&
+        !sameSymbol(curQ, nextQ) &&
         !prevFakeBncb &&
         !prevFakeWeth
       ) {
@@ -21437,7 +21443,7 @@
         const selfDiv = Boolean(divTok && selfTok && divTok === selfTok);
         const poolSym = compactDisplaySymbol(entry.quote_symbol || domQuote || "");
         const srcCompact = tickerSymbolForArrow(src);
-        const srcIsPool = Boolean(srcCompact && poolSym && srcCompact === poolSym);
+        const srcIsPool = Boolean(srcCompact && poolSym && sameSymbol(srcCompact, poolSym));
         const qTok = String(entry.quote_token || "").toLowerCase();
         const divIsQuote = Boolean(divTok && qTok && divTok === qTok);
         const srcMasquerade = Boolean(srcIsPool && !divIsQuote);
@@ -21459,7 +21465,8 @@
           const named = tickerSymbolForArrow(
             selfName || srcUse || ""
           );
-          topSym = named && !(poolSym && named === poolSym && !divIsQuote) ? named : selfName;
+          topSym =
+            named && !(poolSym && sameSymbol(named, poolSym) && !divIsQuote) ? named : selfName;
         } else if (srcUse && !guessedNative) {
           topSym = tickerSymbolForArrow(srcUse);
         } else if (
@@ -21477,7 +21484,7 @@
         } else {
           topSym = "";
         }
-        // 分红币就是底池币：箭头与底池同一套展示名（AMZNB/XAUT0 → AMZN/XAUT，与 🦋AMZN 一致）。
+        // 分红币就是底池币：箭头与底池同一套展示名（与 🦋AMZNB 一致）。
         if (topSym && divIsQuote && !selfDiv) {
           topSym = formatPoolQuoteSymbol(topSym) || topSym;
         }
@@ -21519,7 +21526,7 @@
             ? compactDisplaySymbol(vaultDefaultPoolQuote())
             : compactDisplaySymbol(fallback);
         } else {
-          // 厨师/回流/慈善付的就是底池币：与 🦋底池 同一套展示名（MRNAB → MRNA）
+          // 厨师/回流/慈善付的就是底池币：与 🦋底池 同一套展示名
           topSym = formatPoolQuoteSymbol(srcQ) || compactDisplaySymbol(srcQ);
         }
       } else if (top === entry.top_segment && top !== "burn") {
@@ -21527,6 +21534,10 @@
       }
     }
 
+    // 箭头与底池是同一枚时用同一种写法（文件名 stem 只能大写：避免 🦋XAUt0 | 💎→XAUT0）
+    if (topSym && domQuoteSymbol && sameSymbol(topSym, domQuoteSymbol)) {
+      topSym = preferCasedSymbol(domQuoteSymbol, topSym) || topSym;
+    }
     const divStyle = findDivStyle(
       collectDivStyleSymbols(entry, [topSym]),
       domQuoteSymbol
@@ -21556,8 +21567,14 @@
     return buildDisplayParts(entry, quoteSymbol, token).label;
   }
 
-  function buildDisplayParts(entry, quoteSymbol, token) {
+  function buildDisplayParts(entry, quoteSymbolIn, token) {
     const prefs = displayPrefs || DEFAULT_DISPLAY_PREFS;
+    let quoteSymbol = quoteSymbolIn;
+    // 底池 = 分红币时两处写法统一，优先带真实大小写的那个（XAUt0 而不是文件名的 XAUT0）
+    const divShown = entry && (entry.dividend_symbol || entry.top_payout_symbol);
+    if (quoteSymbol && divShown && sameSymbol(quoteSymbol, divShown)) {
+      quoteSymbol = preferCasedSymbol(quoteSymbol, divShown) || quoteSymbol;
+    }
     const fee = buildFeeLabel(entry, quoteSymbol, token);
     const showPool = prefs.pool !== false && Boolean(quoteSymbol);
     const prefix = poolPrefixForToken(token || "");
@@ -23654,9 +23671,9 @@
                 const d = compactDisplaySymbol(cached.dividend_symbol || "");
                 const divTok = String(cached.dividend_token || "").toLowerCase();
                 const qTok = String(cached.quote_token || "").toLowerCase();
-                if (q && d === q && (!divTok || divTok !== qTok)) {
+                if (q && sameSymbol(d, q) && (!divTok || divTok !== qTok)) {
                   cached.dividend_symbol = "";
-                  if (compactDisplaySymbol(cached.top_payout_symbol || "") === q) {
+                  if (sameSymbol(cached.top_payout_symbol || "", q)) {
                     cached.top_payout_symbol = "";
                   }
                 }

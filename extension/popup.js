@@ -869,11 +869,9 @@
     let s = String(raw || "").trim().replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "");
     if (!s) return "";
     if (/[\u4e00-\u9fff]/.test(s)) return s.slice(0, 6);
+    // 匹配键不分大小写；0.9.19 起不剥尾缀 B / 版本号（插件按实际字符显示，旧规则仍兼容）
     s = s.toUpperCase();
     if (s === "WBNB") s = "BNB";
-    if (s.length >= 5 && s.endsWith("B") && s !== "BNB") s = s.slice(0, -1);
-    const ver = s.match(/^([A-Z]{2,8})\d+$/);
-    if (ver) s = ver[1];
     return s.slice(0, 6);
   }
 

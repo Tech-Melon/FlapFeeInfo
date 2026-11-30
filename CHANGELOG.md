@@ -2,6 +2,7 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.19**：徽章与悬浮窗的代币名按实际字符显示，最多 6 字，保留大小写。截图 `HSI6900` 的底池是 `KSTRB`：0.9.10 起的 6 字上限已经生效，但 `compactBasketSymbol` 会先把 ≥5 字、以 B 结尾的名剥掉尾缀 B（原本为 Flap 币股 `NVDAB→NVDA` 设计，却对所有代币生效），所以显示成 `🦋KSTR | 💎→KSTR`。现在不剥尾缀 B、不剥版本号（`XAUt0`）、不转大写（`xTENCENT` → `xTENCE`）；`WBNB→BNB` 与原生 / 稳定币报价统一大写保留。比较两个符号改用 fee-core `sameSymbol` / `symbolKey`（不分大小写），避免宿主 DOM（文件名只能大写）与链上名（原始大小写）对不上导致反复重挂。服务端 `compact_display_symbol` / `resolve_token_symbol` / `_decode_erc20_symbol` 去掉 `.upper()`。弹窗颜色规则不再剥 B / 版本号，旧规则继续命中。`CORE_VER` 13。
 - **0.9.18**：「即将打满」等列里重新出现的 ❓️未 币不再长时间卡在 ⏳。js-mcp 2026-11-30（GMGN 战壕，即将打满设市值区间）：`0xfdb2…8888`（链上空分配、卡片 Tax 1%）从筛选切换中重新出现后 ⏳ 27s / 56s 才变 `❓️未`，期间没有任何 `/modes` 请求。原因：缓存快路径 `paintListCardFromCacheFast` 把链上空 unknown 一律当「还在加载」只画 ⏳，又不入队；不用重查（新鲜 / 1–8 分钟退避中）时要等退避结束，要重查时要等慢扫轮到。现在空 unknown 不用重查就直接画缓存的 `❓️未`；要重查就 ⏳ 并立刻 `queueToken`（仍受退避与 `tokenNeedsModesFetch` 约束，不会多打）。
 - **0.9.17**：GMGN 搜索框徽章换位置；「深色背景」实心底按类型着色。
   - 快路径不变：搜「龙」画出 15 枚，只有 5 枚打了 `/modes`（没有 `tax_allocation`、金库、缺分红币），其余直接用 `search_v4` 数据。币股金库 `0x28e9…7777` 走 `/modes`，显示 `🦋BNB | 📈FXION`。

@@ -251,7 +251,7 @@ FlapFeeInfo/
 
 - **平台注册表** `PLATFORMS`：`flap / four / geniusfun`（source=modes）、`pons_v2 / longxyz / brew / four_pool`（source=host，只用网站原始数据。`brew` 精确匹配 launchpad，不占 6666；`four_pool` 只认尾号 4444，不设 launchpad，避免抢走 ffff 的 four）。新增平台先改这里（launchpad 匹配、尾号提示、点击链接），再补 `tests/fee-core.test.js` 样本。
 - **平台只在 page-hook 判定一次**：host-fee entry 带 `platform`，content 以它为准（点击跳转、longxyz 集合）；content 不再按尾号/fiber 自猜新平台。`__pons_v2` / `__geniusfun` 仍保留兼容。
-- 已收敛的纯函数：`ratioToBps`（GMGN 比例）、`pctToBps`（Debot 百分比）、`gmgnDisplayedTaxBps`（卡片 Tax 跟合计税率）、`feeEntryIsPureVault`、`compactBasketSymbol`、`basketSymbolMatchesDom`、`normalizeCardMarkHandle`、`isGeniusFunSuffix`、`isFourPoolSuffix`、`taxDetailUrl`；篮子 `normalizeBasketAssets` / `dedupeBasketAssets`（剥 `<>`）/ `basketDisplaySymbols` / `basketSymbolsReady` / `basketLikelyTruncated` / `isSingleAssetStockVault` / `mergeBasketWithTaxDomSymbols`；`suffixRulesMatch`（尾号规则，门禁各自做）；`isFlapPlatformRecipient` / `flapPlatformCutBps` / `stripFlapPlatformTal`（GMGN Flap 平台抽成，见 4.2）；`taxInnerReuseStep`（虚拟列表复用残留内图状态机）。**禁止**在 content/page-hook 重新声明（测试会拦）。
+- 已收敛的纯函数：`ratioToBps`（GMGN 比例）、`pctToBps`（Debot 百分比）、`gmgnDisplayedTaxBps`（卡片 Tax 跟合计税率）、`feeEntryIsPureVault`、`compactBasketSymbol`（展示名：实际字符与大小写，最多 6 字）/ `compactStemSymbol` / `symbolKey` / `sameSymbol`（比较两个符号一律用它，不分大小写）、`basketSymbolMatchesDom`、`normalizeCardMarkHandle`、`isGeniusFunSuffix`、`isFourPoolSuffix`、`taxDetailUrl`；篮子 `normalizeBasketAssets` / `dedupeBasketAssets`（剥 `<>`）/ `basketDisplaySymbols` / `basketSymbolsReady` / `basketLikelyTruncated` / `isSingleAssetStockVault` / `mergeBasketWithTaxDomSymbols`；`suffixRulesMatch`（尾号规则，门禁各自做）；`isFlapPlatformRecipient` / `flapPlatformCutBps` / `stripFlapPlatformTal`（GMGN Flap 平台抽成，见 4.2）；`taxInnerReuseStep`（虚拟列表复用残留内图状态机）。**禁止**在 content/page-hook 重新声明（测试会拦）。
 - `CORE_VER`：fee-core API 变更必须 +1（插件重载不刷页时 MAIN world 留旧版，同版号会跳过）。
 - 加载顺序：manifest `["fee-core.js","page-hook.js"]` / `["fee-core.js","content.js"]`；bootstrap、content、完整包 background 的 page-hook 兜底注入都先注 fee-core（测试守护）。`fee-core.js` 在 `web_accessible_resources`。
 - content 收 host-fee：`entry.platform` 为准推导 `__pons_v2`（source=host）/ `__geniusfun`；无 platform 的旧路径（Genius stub）才退回旧标记。
@@ -429,11 +429,11 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 |-----------|------|
 | `0x556f0944357fb9a789c4a374095d3ce9ffba7777` | fee `💎90%👨‍🍳10%` hybrid；有报价时 `🪙… \| 💎90%👨‍🍳10%` |
 | `0x789476401ce0df8805f6e8a9a1e7439aac117777` | `🎁100%` gift（币股 vault） |
-| `0x7f048908f1fcc57d836c258143004c4597937777` | 币股 `🦋BNB \| 📈NVDA&FXION`（底池是 BNB，不是 NVDAB） |
-| `0x78471d87a30d2b073d1a775eccee299393157777` | 非 vault SPCX 底池 `🦋SPCX \| 💎→SPCX`（`Glorb/SPCXB`，禁止回退 BNB） |
+| `0x7f048908f1fcc57d836c258143004c4597937777` | 币股 `🦋BNB \| 📈NVDAB&FXION`（底池是 BNB；0.9.18 及以前剥 B 显示 `NVDA`） |
+| `0x78471d87a30d2b073d1a775eccee299393157777` | 非 vault SPCXB 底池 `🦋SPCXB \| 💎→SPCXB`（`Glorb/SPCXB`，禁止回退 BNB） |
 | `0x28e9053bd9c4057da73e99282818cc5c4bc07777` | 币股 `🦋BNB \| 📈FXION`（底池是 BNB；0.9.9 及以前是截 4 字的 `FXIO`） |
 | `0x83f2a3e66396a5489ecc9c1cbc67aee524af7777` | 税收金库已迁 Pancake `🦋QQQB \| 🎁→QQQB`（不要画成 `🦋BNB`） |
-| `0xbd6bfe956474f156ad4545bbe83b33cf767c7777` | SPCXB 底池税收金库 `🦋SPCX \| 🎁70%→SPCX💎30%`（不要 `🦋BNB` / `📈SPCX`） |
+| `0xbd6bfe956474f156ad4545bbe83b33cf767c7777` | SPCXB 底池税收金库 `🦋SPCXB \| 🎁70%→SPCXB💎30%`（不要 `🦋BNB` / `📈SPCXB`） |
 | `0x28b8aa38bbcb083a481383151c03074463ceffff` | Four v2 慈善 `🎓50%💛50%` hybrid；有报价时 `🖐️GMEB \| 🎓50%→GMEB💛50%` |
 | GMGN BSC 默认 BNB 池 7777/8888 | `🪙BNB \| …` |
 | GMGN USD1 池（`IconUsd116pxS`） | `🪙USD1 \| …` |
@@ -461,7 +461,7 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 | GMGN Four 已迁移 `0x366385bbfb24bd6e58ebd486d150cdaff4114444` | 只画 `🖐️BNCB`，不打 `/modes`，不画 ❓️ / ⏳；tooltip 买卖税 0.25% / 0.25%；点击 four.meme |
 | GMGN brew `0xb1b798c76a9f7bc6f5002dd72c23cf0d64b76666` | `🪙BNB`。无 `s_tal` 不画分红、不打 `/modes`、不跳转；尾号 6666 且 `launchpad=brew`，不是 Genius |
 | GMGN Flap 外盘 `0x1501ee216eed4470ae89d0ae6310954c1e617777`（s_tal `dividend 0.9 / marketing 0.1` + `marketing_recipients`=Flap Platform `0x8a08…ab0e`） | `🦋FXION \| 💎→FXION`（对齐链上 10000）；悬浮窗 💎 90% + 🦋 Flap 平台 10%；禁止 `👨‍🍳10%`，资金接收屏蔽不得藏 |
-| GMGN Flap 外盘 `0xa45823a5f8013413bfa4082e352aa65b115f7777` / `0x24da547856f292b22b5f36fa05341e85de0e7777`（WSS 数字格式） | `🦋NVDA \| 💎→NVDA` / `🦋XAUT \| 💎→XAUT`；悬浮窗同上 |
+| GMGN Flap 外盘 `0xa45823a5f8013413bfa4082e352aa65b115f7777` / `0x24da547856f292b22b5f36fa05341e85de0e7777`（WSS 数字格式） | `🦋NVDAB \| 💎→NVDAB` / `🦋XAUt0 \| 💎→XAUt0`（实际代币名；0.9.18 及以前剥成 NVDA / XAUT）；悬浮窗同上 |
 | GMGN Flap 内盘 `0x9d49645484d909403f223bbd2da0ac7c019f7777`（一苇渡江，新创建列推送只有 `dividend 1`） | 徽章 `🦋FXION \| 💎→FXION`；不点进 K 线，悬浮约 0.3s 内变成 💎 90% + 🦋 Flap 平台 10% |
 | GMGN `0x74c7f7cdafc5f45f1102a9a73ebeec69c8b97777`（`flap_pool_launch`，曾被 6h 负缓存成 ❓️未） | `🦋BNB \| 🎁89.2%→BNB…`（🔥7.2% 💧3.6%）；买 2% / 卖 3%。链上仍空时 K 线页 `/modes` 不得每秒请求（加载后约 5 次，之后按分钟退避） |
 | GMGN 分配税收金库 `0x93b2f84e85b08d557fada911a62b864143be7777`（`vault_factory`=`0xfab75dc7…52345f`，HTTP split_recipients 100% → `0xad3c…1e75`） | 金库屏蔽只勾「屏蔽「🎁 其实给钱包」」时从「新创建」列删掉；自动分红金库（工厂 `0x17ca49…`）、礼物金库（`0x025549…`）不受影响 |
@@ -1127,6 +1127,7 @@ python tools/ctl.py watchdog-run
  - `0.8.250`：`fee-core.js` 共享纯逻辑（平台注册表 + 单位换算/纯金库/篮子/尾号规则/复用状态机），`tests/` 17 项样本+结构守护，打包前必跑；平台只在 page-hook 判定，content 以 `entry.platform` 为准；金库屏蔽「纯金库不屏蔽」选项（`keepPureTaxVault`）；Long.xyz 预留（GMGN 带 `tax_allocation` 才画，点击 app.long.xyz）；厨师/慈善/回流箭头与底池同名（`💛→MRNAB`→`💛→MRNA`）；bootstrap 发金库 prefs 不再丢 `hideGenius`
  - `0.8.251`：资金接收白名单同时认 `marketing_recipients` / Dev / founder。host-fee 与 `/modes` 的 hide-addrs 不再绕过白名单；`hideAddrSet` 在有完整税字段时按当前名单重判，名单变化清空集合。尾号与金库不豁免
  - `0.8.252`：资金接收白名单每条地址可写备注（`allow[].note`，最多 32 字）。备注只给自己看，不参与匹配；只改备注不推页面、不清 `hideAddrSet`
+ - `0.9.19`：展示名一律按代币实际字符显示，最多 6 字，保留大小写（`KSTRB` 不再剥成 `KSTR`，`xTENCENT` → `xTENCE`，`XAUt0` 不再剥版本号）。只去空格 / 标点；`WBNB→BNB`，原生 / 稳定币报价（BNB/USDT/USD1/BTCB/ETH…）统一大写；保留旧缓存残名 `FXIO→FXION`，去掉 `NVDAON→NVDA`。比较两个符号改用 `Core.sameSymbol` / `symbolKey`（不分大小写），`basketSymbolMatchesDom` 仍认旧缓存剥过 B 的名；GMGN `/quotes/*.png` 文件名没有大小写，走 `compactStemSymbol` 大写。服务端 `compact_display_symbol` / `resolve_token_symbol` 同规则（不再 `.upper()`）。自定义颜色规则键大写匹配，旧规则（存的是剥过 B / 版本号的名）仍能命中。旧缓存（KV / SQLite / 本地 30 天）里已大写的名要等重查后才显示大小写。`CORE_VER` 13
  - `0.9.18`：`paintListCardFromCacheFast` 遇链上空 unknown（`isEmptyUnknownEntry`）：`tokenNeedsModesFetch` 为假（新鲜 / 退避中）直接 `renderMode` 画 `❓️未`；为真则画 ⏳ 后立刻 `queueToken`。修复卡片重新挂载（市值筛选 / 即将打满进出）后 ⏳ 卡 27–56s、期间不发请求
  - `0.9.17`：GMGN 搜索快路径（`searchOverlayHostReady`）保留不变，金库 / 缺字段仍走 `/modes`。「深色背景」实心底改成按类型着色的不透明底：`--flap-solid-tint` 以 22% 混进 `#0d1110`（`color-mix`，先写纯 `#0d1110` 兜底），开「边框颜色一起变更」时跟 `--flap-border-fg`；浅色主题不变。`--basket` / `--has-count` 只给 `is_vault` 且（`is_stocks_vault` 或 `isTrustedStockVault`）的币，直接分红 `💎→FXION` 不再染青色。搜索徽章从 MC 上方改到「L」上方（`placeGmgnOverlayBadgeAboveL`，`data-fee-overlay-pos="l-head"`）：整行直接子节点、按「L」文字左边 / 顶边绝对定位，正常 18px 高（去掉 mc-head 的 16px 压缩），超出行右边时整体左移；找不到「L」退回短地址行
  - `0.9.16`：识别规则补上「launchpad 有则须对应平台」（`suffixLaunchpadMismatch`，见 4.1；CORE_VER 12、HOOK_VER 286）。GMGN 搜索弹层先用宿主数据：`search_v4` 的 coin 带 `tax_allocation`（与战壕 s_tal 同口径），`searchOverlayHostReady`（`source_host=gmgn` 且 `hostFeeCanSkipModes`、Genius 不缺收款人）为真就直接画、不打 `/modes`；没有 `tax_allocation`、金库、缺分红币 / 底池名时照旧 `/modes`。Debot 搜索仍只认 `/modes`。位置：`canUseTrenchAbsoluteCoords` 对 GMGN `role=dialog` 内的卡不用战壕坐标；弹层里的挂点统一是整行 TokenItem（不挂行内「头像+名称」块）；徽章放 MC 列上方、与 MC 左对齐（`placeGmgnOverlayBadgeAboveMc`，`data-fee-overlay-pos="mc-head"`，16px 高）。没有 MC 列时退回短地址行：地址行右侧图标只在名称列里找，盖到 MC/ATH、V/Fees 文字时下移（`gmgnOverlayBadgeFreeTop`），⏳ 变正式文案后按新宽度重排（`data-fee-overlay-w`）。0.8.243 的 L/H 上方（`liquidity-head`）只剩约 184px 宽，长徽章压买入按钮 / 被裁，不再用

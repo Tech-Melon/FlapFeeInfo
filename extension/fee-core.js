@@ -5,7 +5,7 @@
  */
 (function (root) {
   // API 变更必须 +1：插件重载不刷页时 MAIN world 里还留着旧版，同版号会跳过加载。
-  const CORE_VER = 12;
+  const CORE_VER = 13;
   if (root.__flapFeeCore && root.__flapFeeCore.ver === CORE_VER) return;
 
   const TARGET_TOKEN_RE = /^0x[a-fA-F0-9]{36}(8888|7777|ffff)$/i;
@@ -234,48 +234,90 @@
   }
 
   /**
-   * 币股篮子专用别名。Flap 尾缀 B（NVDAB→NVDA）由 compactBasketSymbol 统一剥。
+   * 展示名别名（只修旧缓存残名，不改真实代币名）。
    * FXIO：0.9.9 及以前服务端一律截 4 字留下的 FXION 残名（KV / SQLite / 本地缓存最长 30 天），
-   * 还原成 GMGN 卡上显示的 FXION。0.9.10 起 FXION 不再缩成 FXIO。
+   * 还原成 GMGN 卡上显示的 FXION。
    */
   const STOCK_CHIP_ALIASES = {
-    FXIO: "FXION",
-    NVDAON: "NVDA"
+    FXIO: "FXION"
   };
 
+  /** 原生 / 稳定币报价统一大写（常量比较 "BNB" / "USDT" 依赖这条）。 */
+  const CANONICAL_UPPER_SYMBOLS = new Set([
+    "BNB",
+    "USD1",
+    "USDT",
+    "USDC",
+    "BUSD",
+    "BTCB",
+    "WETH",
+    "ETH",
+    "USDG",
+    "SOL",
+    "TRX",
+    "BNCB"
+  ]);
+
+  const DISPLAY_SYMBOL_MAX = 6;
+
+  /**
+   * 展示名（0.9.19）：保留代币实际字符与大小写（xTENCENT → xTENCE、KSTRB 不剥 B），最多 6 字。
+   * 只剥空格 / 标点；WBNB→BNB；原生报价统一大写。比较两个符号请用 sameSymbol / symbolKey。
+   */
   function compactBasketSymbol(symbol) {
     const s = String(symbol || "").trim();
     if (!s) return "";
     const cleaned = s.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "");
     if (!cleaned) return "";
-    if (/[\u4e00-\u9fff]/.test(cleaned)) {
-      return cleaned.length > 6 ? cleaned.slice(0, 6) : cleaned;
-    }
-    const raw = cleaned.toUpperCase();
-    if (raw === "WBNB") return "BNB";
-    // NVDAB→NVDA（{5,}B 会先吃掉整串导致永远不剥尾缀 B）
-    if (raw.length >= 5 && raw.endsWith("B") && raw !== "BNB") {
-      return raw.slice(0, -1);
-    }
-    const aliased = STOCK_CHIP_ALIASES[raw];
-    if (aliased) return aliased.length > 6 ? aliased.slice(0, 6) : aliased;
-    return raw.length > 6 ? raw.slice(0, 6) : raw;
+    const upper = cleaned.toUpperCase();
+    if (upper === "WBNB") return "BNB";
+    if (CANONICAL_UPPER_SYMBOLS.has(upper)) return upper;
+    const aliased = STOCK_CHIP_ALIASES[upper];
+    const out = aliased || cleaned;
+    return out.length > DISPLAY_SYMBOL_MAX ? out.slice(0, DISPLAY_SYMBOL_MAX) : out;
   }
 
+  /** 文件名 stem（/quotes/nvdab.png）没有大小写信息：统一大写后再压缩。 */
+  function compactStemSymbol(stem) {
+    return compactBasketSymbol(String(stem || "").toUpperCase());
+  }
+
+  /** 比较键：展示名的大写形式（不同来源大小写可能不一致）。 */
+  function symbolKey(symbol) {
+    return compactBasketSymbol(symbol).toUpperCase();
+  }
+
+  function sameSymbol(a, b) {
+    const ka = symbolKey(a);
+    return Boolean(ka) && ka === symbolKey(b);
+  }
+
+  /** ≤0.9.18 的旧展示名：剥尾缀 B（NVDAB→NVDA）、剥版本号（XAUT0→XAUT）、NVDAON→NVDA。 */
+  function legacyStrippedKey(key) {
+    const k = String(key || "");
+    if (!k || CANONICAL_UPPER_SYMBOLS.has(k)) return "";
+    if (k === "NVDAON") return "NVDA";
+    if (k.length >= 5 && k.endsWith("B")) return k.slice(0, -1);
+    const ver = k.match(/^([A-Z]{2,8})\d+$/);
+    return ver ? ver[1] : "";
+  }
+
+  /** 同一枚：不分大小写；或一边是 ≤0.9.18 缓存里剥过的旧名（NVDA ↔ NVDAB、XAUT ↔ XAUT0）。 */
   function basketSymbolMatchesDom(domSym, rowSym) {
-    const d = compactBasketSymbol(domSym);
-    const r = compactBasketSymbol(rowSym);
+    const d = symbolKey(domSym);
+    const r = symbolKey(rowSym);
     if (!d || !r) return false;
     if (d === r) return true;
-    const dr = String(domSym || "")
-      .replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "")
-      .toUpperCase();
-    const rr = String(rowSym || "")
-      .replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "")
-      .toUpperCase();
-    if (dr.length >= 5 && dr.endsWith("B") && dr.slice(0, -1) === r) return true;
-    if (rr.length >= 5 && rr.endsWith("B") && rr.slice(0, -1) === d) return true;
-    return false;
+    return legacyStrippedKey(d) === r || legacyStrippedKey(r) === d;
+  }
+
+  /** 两个同名符号（sameSymbol）挑带小写的那个（文件名 stem 只能大写，目录 / 链上名有真实大小写）。 */
+  function preferCasedSymbol(a, b) {
+    const sa = compactBasketSymbol(a);
+    const sb = compactBasketSymbol(b);
+    if (!sa) return sb;
+    if (!sb || !sameSymbol(sa, sb)) return sa;
+    return /[a-z]/.test(sa) || !/[a-z]/.test(sb) ? sa : sb;
   }
 
   function normalizeCardMarkHandle(raw) {
@@ -462,7 +504,7 @@
     if (rows.length < 2) return Boolean(rows[0] && rows[0].symbol);
     const syms = basketDisplaySymbols(rows);
     if (syms.length < 2) return false;
-    return syms[0] !== syms[1];
+    return !sameSymbol(syms[0], syms[1]);
   }
 
   /** GMGN 首帧常只给 3–4 枚成分（≥90% 金库/分红）：视为截断，等补齐。 */
@@ -494,7 +536,7 @@
     const usedSym = new Set();
     const next = [];
     for (const sym of domSyms) {
-      if (usedSym.has(sym)) continue;
+      if (usedSym.has(symbolKey(sym))) continue;
       const matched =
         rows.find(
           (a) =>
@@ -505,11 +547,11 @@
         rows.find((a) => a && a.address && !usedAddr.has(a.address) && !a.symbol) ||
         null;
       if (!(matched && matched.address) && rows.length >= 5) continue;
-      usedSym.add(sym);
+      usedSym.add(symbolKey(sym));
       if (matched && matched.address) usedAddr.add(matched.address);
       if (matched) {
         const msym = compactBasketSymbol(matched.symbol) || sym;
-        usedSym.add(msym);
+        usedSym.add(symbolKey(msym));
         next.push({ address: matched.address || "", symbol: msym, name: matched.name || msym });
         continue;
       }
@@ -520,7 +562,7 @@
     }
     for (const row of rows) {
       if (isSingleAssetStockVault(entry) && domSyms.length === 1) break;
-      const sym = compactBasketSymbol(row.symbol);
+      const sym = symbolKey(row.symbol);
       const addr = String(row.address || "").toLowerCase();
       if (addr && usedAddr.has(addr)) continue;
       if (!addr && sym && usedSym.has(sym)) continue;
@@ -849,6 +891,11 @@
     namedTaxFundKind,
     reclassNamedTaxFund,
     compactBasketSymbol,
+    compactStemSymbol,
+    symbolKey,
+    sameSymbol,
+    legacyStrippedKey,
+    preferCasedSymbol,
     basketSymbolMatchesDom,
     normalizeCardMarkHandle,
     isGeniusFunSuffix,
