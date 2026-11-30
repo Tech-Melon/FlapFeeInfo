@@ -8970,6 +8970,15 @@
       ) {
         return renderMode(card, token, entry);
       }
+      // 链上空 unknown（❓️未）：不用重查（新鲜 / 退避中）就直接画缓存结果；
+      // 要重查时 ⏳ 后立刻入队。以前这里只画 ⏳ 不入队，卡片重新挂载（市值筛选、
+      // 即将打满列进出）后要等慢扫或退避结束，实测 27～56s。
+      if (isEmptyUnknownEntry(entry)) {
+        if (!tokenNeedsModesFetch(token)) return renderMode(card, token, entry);
+        const shown = renderMode(card, token, FEE_LOADING_ENTRY);
+        queueToken(token);
+        return shown;
+      }
       return renderMode(card, token, FEE_LOADING_ENTRY);
     }
     // K→战壕 / 刷新后虚拟列表复用：强制重挂，避免 Tax 旁徽章漂到卡片中部
