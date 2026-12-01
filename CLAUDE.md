@@ -740,6 +740,7 @@ python tools/ctl.py watchdog-run
 | 推特备注只标部分同 handle 卡 | 新卡 twitter 常是 `i/status/{id}`，旧逻辑把 `/i/` 当无效链丢掉 | 升到 **0.8.147+**；重载插件并硬刷页 |
 | 新卡先闪一下发币次数色条/`×0` 再变对 | 缺次数时被当成 0，默认 `<N` 先命中 | 升到 **0.8.146+**；没拿到正数次数不上色 |
 | 新创建重复代号没高亮 | 未开开关 / 窗口内只有 1 个且开了「等相同代号」 / 不在新创建列 | **0.8.131+** 弹窗「卡片标记 → 新创建重复代号」；关「等相同」则首次立刻上色 |
+| 新创建重复代号错乱：同名两张卡都上色 / 红泡在两张之间跳 / 两个标签页编号不同 | 排序按各卡上次绘制时的视口 top 比较（时刻不同、一滚动就颠倒）；全量帧和 v2 fiber 都拿不到 created | 升到 **0.9.20+**；重载插件并硬刷页 |
 | 新创建重复代号标反（红泡在先出的那张） | 旧版用卡片「2m」/先扫到的当第 1 个；同秒 CA 分不开；多标签 session 整表覆盖 | 升到 **0.8.145+**；重载插件并硬刷页（会丢旧 session 计数） |
 | 卡片标记上下滑就消失 | 虚拟列表复用 TokenItem：改 href + 拆内部 DOM；旧版停滚只补徽章不重画标记 | **0.8.127+** 重载插件并硬刷 GMGN |
 | 开卡片标记后战壕卡顿 | 旧版关着也会 clearAll 全页扫；开着会 fiber + innerText 强制布局 | **0.8.134+** 关着不扫；Debot 禁 fiber/innerText；Mutation 节流 |
@@ -1127,6 +1128,7 @@ python tools/ctl.py watchdog-run
  - `0.8.250`：`fee-core.js` 共享纯逻辑（平台注册表 + 单位换算/纯金库/篮子/尾号规则/复用状态机），`tests/` 17 项样本+结构守护，打包前必跑；平台只在 page-hook 判定，content 以 `entry.platform` 为准；金库屏蔽「纯金库不屏蔽」选项（`keepPureTaxVault`）；Long.xyz 预留（GMGN 带 `tax_allocation` 才画，点击 app.long.xyz）；厨师/慈善/回流箭头与底池同名（`💛→MRNAB`→`💛→MRNA`）；bootstrap 发金库 prefs 不再丢 `hideGenius`
  - `0.8.251`：资金接收白名单同时认 `marketing_recipients` / Dev / founder。host-fee 与 `/modes` 的 hide-addrs 不再绕过白名单；`hideAddrSet` 在有完整税字段时按当前名单重判，名单变化清空集合。尾号与金库不豁免
  - `0.8.252`：资金接收白名单每条地址可写备注（`allow[].note`，最多 32 字）。备注只给自己看，不参与匹配；只改备注不推页面、不清 `hideAddrSet`
+ - `0.9.20`：新创建重复代号排序改成固定元组（秒级 `created`，缺则首见时间 → 本页登记顺序 `seq` → 地址），不再用视口 top；每轮先登记列里靠下的卡。page-hook 全量帧（`index`）补发代号 + 创建时间（`queueCardMarkSymbolCreated`，不做 Dev 核对），fiber 路径从卡片往下找 `props.createdTimestamp`（`scrapeGmgnCardSymbolCreated`，v2 祖先 `props.data` 只剩 11 个字段）。`HOOK_VER` / `PAGE_HOOK_VER` 288
  - `0.9.19`：展示名一律按代币实际字符显示，最多 6 字，保留大小写（`KSTRB` 不再剥成 `KSTR`，`xTENCENT` → `xTENCE`，`XAUt0` 不再剥版本号）。只去空格 / 标点；`WBNB→BNB`，原生 / 稳定币报价（BNB/USDT/USD1/BTCB/ETH…）统一大写；保留旧缓存残名 `FXIO→FXION`，去掉 `NVDAON→NVDA`。比较两个符号改用 `Core.sameSymbol` / `symbolKey`（不分大小写），`basketSymbolMatchesDom` 仍认旧缓存剥过 B 的名；GMGN `/quotes/*.png` 文件名没有大小写，走 `compactStemSymbol` 大写。服务端 `compact_display_symbol` / `resolve_token_symbol` 同规则（不再 `.upper()`）。自定义颜色规则键大写匹配，旧规则（存的是剥过 B / 版本号的名）仍能命中。旧缓存（KV / SQLite / 本地 30 天）里已大写的名要等重查后才显示大小写。`CORE_VER` 13
  - `0.9.18`：`paintListCardFromCacheFast` 遇链上空 unknown（`isEmptyUnknownEntry`）：`tokenNeedsModesFetch` 为假（新鲜 / 退避中）直接 `renderMode` 画 `❓️未`；为真则画 ⏳ 后立刻 `queueToken`。修复卡片重新挂载（市值筛选 / 即将打满进出）后 ⏳ 卡 27–56s、期间不发请求
  - `0.9.17`：GMGN 搜索快路径（`searchOverlayHostReady`）保留不变，金库 / 缺字段仍走 `/modes`。「深色背景」实心底改成按类型着色的不透明底：`--flap-solid-tint` 以 22% 混进 `#0d1110`（`color-mix`，先写纯 `#0d1110` 兜底），开「边框颜色一起变更」时跟 `--flap-border-fg`；浅色主题不变。`--basket` / `--has-count` 只给 `is_vault` 且（`is_stocks_vault` 或 `isTrustedStockVault`）的币，直接分红 `💎→FXION` 不再染青色。搜索徽章从 MC 上方改到「L」上方（`placeGmgnOverlayBadgeAboveL`，`data-fee-overlay-pos="l-head"`）：整行直接子节点、按「L」文字左边 / 顶边绝对定位，正常 18px 高（去掉 mc-head 的 16px 压缩），超出行右边时整体左移；找不到「L」退回短地址行
@@ -1200,7 +1202,7 @@ python tools/ctl.py watchdog-run
 - K 线创建跳转：`flapFeeInfo.chartJump.v1` = `{ enabled:true, interval:"follow" }`（默认开。`interval` 为 `follow` 或 `15S|30S|1|5|60|240|1D`。旧的 1 秒/3 秒/12 小时等读出来当跟随当前。content 写到 `data-flap-chart-jump`。只影响 GMGN 图表按钮，不刷新战壕）
 - Dev 发币次数标记：`flapFeeInfo.devCountMark.v1` = `{ enabled, rules:[{id,op,min,color,enabled}] }`（`op` 为 `lt|lte|eq|gte|gt`，缺省按 `gte`；最多 12 条；默认关。GMGN 在 inner=1 且已开盘时按创作者核对 `dev_created_tokens`；Debot 仍用 `created_count`）
 - 推特备注描边：`flapFeeInfo.twHandleMark.v1` = `{ enabled, rules:[{id,handle,note,color,enabled}] }`（最多 24 条 handle，备注如「何一」；默认关）
-- 新创建重复代号：`flapFeeInfo.symbolDupMark.v1` = `{ enabled, waitDup:true, windowMin:5, color:"#facc15" }`（默认关；`waitDup` 默认开；session 计数 `symbolDupSeen.v2`，按 CA 合并；同秒不靠 created）
+- 新创建重复代号：`flapFeeInfo.symbolDupMark.v1` = `{ enabled, waitDup:true, windowMin:5, color:"#facc15" }`（默认关；`waitDup` 默认开；session 计数 `symbolDupSeen.v2`，按 CA 合并；排序 `(created 秒 || 首见秒, seq, addr)`，0.9.20 起不用视口 top）
 - 剪切板跳转：`flapFeeInfo.clipJump.v1` = `{ enabled:false, target:"gmgn"|"debot", sites:"both"|"gmgn"|"debot", activeTabOnly:true, reuseSiteTab:false, pageMarkCa:false, overrideHostCa:false }`（默认关；开启需确认 + `clipboardRead` 可选权限）
 - 许可证（可选，默认免费）：`flapFeeInfo.license.v1` = `{ key:"" }`；有 key 时 content 带 `Authorization: Bearer`；Worker `REQUIRE_LICENSE`（`wrangler.jsonc` vars，现网 `"1"`；免费期设 `"0"`）；开启付费时设 `1` 并写入 KV `license:<key>` → `{ exp, plan:"flap", flap_perm?:1 }`；**发卡**：TG Bot `flap_fee` **0.01 BNB/月**（动态尾数 0.009501~0.010100）；详见 `ENABLE_FLAP_MONETIZATION.md`
 - 复制即搜（仅完整包 / 仅 GMGN）：`flapFeeInfo.clipSearch.v1` = `{ enabled:false, minChars:2, maxChars:8 }`（默认关；开启需确认 + `clipboardRead`；与跳转共用 `clipJump.seen.v1` 去重）

@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 287;
+  const HOOK_VER = 288;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -3697,6 +3697,87 @@
     }
   }
 
+  /** 只发代号 + 创建时间（count/twitter/creator 留空，content 合并时保留旧值）。 */
+  function queueCardMarkSymbolCreated(addr, item) {
+    try {
+      const a = String(addr || "").toLowerCase();
+      if (!CARD_MARK_ADDR_RE.test(a) || !item || typeof item !== "object") return;
+      const meta = item.meta && typeof item.meta === "object" ? item.meta : null;
+      const symbol = String(
+        item.symbol || item.s || item.ticker || item.token_symbol || (meta && meta.symbol) || ""
+      )
+        .trim()
+        .slice(0, 32);
+      const created = createdAtFromHostRow(item, meta);
+      if (!symbol || !(created > 0)) return;
+      const prev = cardMarkLastByAddr.get(a);
+      queueCardMarkMeta({
+        address: a,
+        count: prev ? prev.count || 0 : 0,
+        twitter: prev ? prev.twitter || "" : "",
+        creator: prev ? prev.creator || "" : "",
+        symbol,
+        created
+      });
+    } catch (_q) {
+      // ignore
+    }
+  }
+
+  /**
+   * GMGN columns-fields-v2 的 TokenItem 祖先 props.data 只剩 11 个字段（无 symbol / 创建时间），
+   * 创建时间在子节点 TrenchesTokenTaxCell 等的 props.createdTimestamp（秒）。
+   * js-mcp 2026-11-30：从卡片 fiber 往下约 113–121 个节点命中。
+   */
+  const gmgnCardCreatedByAddr = new Map();
+  function scrapeGmgnCardSymbolCreated(card, addr) {
+    const a = String(addr || "").toLowerCase();
+    if (!a) return null;
+    const hit = gmgnCardCreatedByAddr.get(a);
+    if (hit) return hit;
+    const root = reactFiberOf(card);
+    if (!root) return null;
+    const stack = [root.child];
+    let n = 0;
+    let symbol = "";
+    let createdSec = 0;
+    while (stack.length && n < 400) {
+      const f = stack.pop();
+      if (!f) continue;
+      n += 1;
+      const p = f.memoizedProps;
+      if (p && typeof p === "object") {
+        const pa = typeof p.address === "string" ? p.address.toLowerCase() : "";
+        if (!pa || pa === a) {
+          if (!createdSec && typeof p.createdTimestamp === "number" && p.createdTimestamp > 0) {
+            createdSec = p.createdTimestamp;
+          }
+          if (!symbol && pa === a && typeof p.symbol === "string" && p.symbol.trim()) {
+            symbol = p.symbol.trim().slice(0, 32);
+          }
+        }
+        if (createdSec && symbol) break;
+      }
+      if (f.sibling) stack.push(f.sibling);
+      if (f.child) stack.push(f.child);
+    }
+    if (!createdSec) return symbol ? { symbol, created_timestamp: 0 } : null;
+    const out = { symbol, created_timestamp: createdSec };
+    if (symbol) {
+      gmgnCardCreatedByAddr.set(a, out);
+      if (gmgnCardCreatedByAddr.size > 800) {
+        const extra = gmgnCardCreatedByAddr.size - 600;
+        let k = 0;
+        for (const key of gmgnCardCreatedByAddr.keys()) {
+          gmgnCardCreatedByAddr.delete(key);
+          k += 1;
+          if (k >= extra) break;
+        }
+      }
+    }
+    return out;
+  }
+
   function queueCardMarkFromItem(item, addrHint) {
     try {
       const picked = pickCardMarkMeta(item, addrHint);
@@ -3955,6 +4036,8 @@
       scheduleGeniusAddrIndexFlush();
     }
     if (mode === "index") {
+      // 全量帧不做 Dev 次数核对，但重复代号要靠 created 排先后，只补代号 + 创建时间。
+      queueCardMarkSymbolCreated(addr, tok);
       if (suffix || pons || brew || fourPool) collectHostFeesFromGmgnItem(tok);
       return;
     }
@@ -5864,7 +5947,21 @@
     noteGmgnTransport("fiber");
     const row = scrapeGmgnTokenRowFromFiber(card, addr);
     const loose = scrapeGmgnTokenDataLoose(card);
-    if (addr) queueCardMarkFromItem(row || loose, addr);
+    if (addr) {
+      let markSrc = row || loose;
+      const srcCreated = markSrc ? createdAtFromHostRow(markSrc, markSrc.meta) : 0;
+      if (!markSrc || !markSrc.symbol || !(srcCreated > 0)) {
+        const sc = scrapeGmgnCardSymbolCreated(card, addr);
+        if (sc) {
+          markSrc = {
+            ...(markSrc || {}),
+            symbol: (markSrc && markSrc.symbol) || sc.symbol,
+            created_timestamp: srcCreated > 0 ? srcCreated : sc.created_timestamp
+          };
+        }
+      }
+      queueCardMarkFromItem(markSrc, addr);
+    }
     const rhHref = /\/robinhood\/token\//i.test(href);
     let rowPlat = gmgnNormalizePlatform(row || {});
     if (!rowPlat && !rhHref) {

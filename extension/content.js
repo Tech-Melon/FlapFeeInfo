@@ -9350,7 +9350,7 @@
   }
 
   // 必须等于 page-hook.js HOOK_VER（打包脚本会校验），否则每页都会重复注入 page-hook。
-  const PAGE_HOOK_VER = "287";
+  const PAGE_HOOK_VER = "288";
   const PAGE_HOOK_INJECT_LOCK_ATTR = "data-flap-page-hook-inject-at";
   let pageHookBgInjectSent = false;
 
@@ -17499,18 +17499,27 @@
     return Math.floor(n);
   }
 
+  let symbolDupSeq = 0;
+
+  /**
+   * 排序键必须是固定元组（秒级创建时间 → 本页首次登记顺序 → 地址），保证可传递。
+   * 0.9.19 及以前同秒 / 缺 created 时按「各卡上次绘制时的视口 top」比较：top 是在不同时刻量的，
+   * 列表一滚动 / 新卡插入就互相颠倒，两张同名卡会轮流当第 1 个（都上色、红泡来回跳）。
+   * 缺 created 时用首次看到的时间顶替；同秒靠 seq（同一轮先登记列里靠下的卡，见 paintTrenchCardExtras）。
+   */
+  function symbolDupSortSec(x) {
+    const t = x.created > 0 ? x.created : x.at;
+    return Math.floor((Number(t) || 0) / 1000);
+  }
+
   function sortSymbolDupCas(a, b) {
-    const ca = a.created > 0 ? a.created : 0;
-    const cb = b.created > 0 ? b.created : 0;
-    // 链上/API 常是秒级；同一秒的两个 CA 不能靠 created 分先后。
-    if (ca && cb && Math.abs(ca - cb) >= 1000) return ca - cb;
-    const ya = Number(a.y);
-    const yb = Number(b.y);
-    const aY = Number.isFinite(ya);
-    const bY = Number.isFinite(yb);
-    // 新创建列新币在上：列里越靠下越先出。只用相对位置，不用 Date.now()。
-    if (aY && bY && Math.abs(ya - yb) >= 4) return yb - ya;
-    return a.at - b.at || String(a.addr || "").localeCompare(String(b.addr || ""));
+    const sa = symbolDupSortSec(a);
+    const sb = symbolDupSortSec(b);
+    if (sa !== sb) return sa - sb;
+    const qa = Number(a.seq) || 0;
+    const qb = Number(b.seq) || 0;
+    if (qa !== qb) return qa - qb;
+    return String(a.addr || "").localeCompare(String(b.addr || ""));
   }
 
   function symbolDupWindowMs() {
@@ -17569,7 +17578,8 @@
       if (!addr || now - at > win) continue;
       const prev = byAddr.get(addr);
       if (!prev) {
-        byAddr.set(addr, { addr, at: at || now, created });
+        symbolDupSeq += 1;
+        byAddr.set(addr, { addr, at: at || now, created, seq: symbolDupSeq });
         changed = true;
         continue;
       }
@@ -17640,7 +17650,7 @@
     }
   }
 
-  function noteSymbolDupSeen(addr, symbol, created, listY) {
+  function noteSymbolDupSeen(addr, symbol, created) {
     const key = normalizeDupSymbol(symbol);
     const a = cardMarkMetaAddr(addr);
     if (!key || !a) return;
@@ -17652,23 +17662,15 @@
       symbolDupByKey.set(key, rec);
     }
     const createdOk = created > 0 ? created : 0;
-    const y = Number(listY);
     const existing = rec.cas.find((x) => x.addr === a);
     let flipped = false;
     if (!existing) {
-      rec.cas.push({
-        addr: a,
-        at: now,
-        created: createdOk,
-        y: Number.isFinite(y) ? y : NaN
-      });
+      symbolDupSeq += 1;
+      rec.cas.push({ addr: a, at: now, created: createdOk, seq: symbolDupSeq });
       flipped = true;
-    } else {
-      if (createdOk && (!existing.created || createdOk < existing.created)) {
-        existing.created = createdOk;
-        flipped = true;
-      }
-      if (Number.isFinite(y)) existing.y = y;
+    } else if (createdOk && (!existing.created || createdOk < existing.created)) {
+      existing.created = createdOk;
+      flipped = true;
     }
     rec.cas.sort(sortSymbolDupCas);
     if (flipped) {
@@ -17840,13 +17842,7 @@
       (fiber && (!fiber.address || fiber.address === addr) ? fiber.created : 0) ||
       0;
     if (created > 0 && cached && !cached.created) cached.created = created;
-    let listY = NaN;
-    try {
-      listY = card.getBoundingClientRect().top;
-    } catch (_vt) {
-      listY = NaN;
-    }
-    noteSymbolDupSeen(addr, symbol, created, listY);
+    noteSymbolDupSeen(addr, symbol, created);
     const { n, total } = lookupSymbolDup(addr, symbol);
     const waitDup = symbolDupMarkPrefs.waitDup !== false;
     const showFirst = n === 1 && (!waitDup || total >= 2);
@@ -17924,14 +17920,17 @@
     const vh = window.innerHeight || 800;
     let n = 0;
     const cap = 32;
+    const symQueue = [];
     for (let i = 0; i < items.length && n < cap; i += 1) {
       const el = items[i];
       if (!(el instanceof HTMLElement) || !el.isConnected) continue;
       const card = resolveMarkCard(el);
       if (!card) continue;
+      let top = 0;
       try {
+        const r = card.getBoundingClientRect();
+        top = r.top;
         if (!root) {
-          const r = card.getBoundingClientRect();
           if (!(r.width >= 160 && r.height >= 48 && r.bottom > -40 && r.top < vh + 80)) continue;
         }
       } catch (_g) {
@@ -17950,7 +17949,13 @@
         clearSymbolDupOnCard(card);
       }
       if (marksOn) applyCardMarkToEl(card, token);
-      if (symOn) applySymbolDupToEl(card, token);
+      if (symOn) symQueue.push({ card, token, top });
+    }
+    if (!symQueue.length) return;
+    // 同一轮里位置是同一时刻量的：先登记列里靠下（先出）的卡，同秒创建时 seq 才对。
+    symQueue.sort((a, b) => b.top - a.top);
+    for (let i = 0; i < symQueue.length; i += 1) {
+      applySymbolDupToEl(symQueue[i].card, symQueue[i].token);
     }
   }
 
