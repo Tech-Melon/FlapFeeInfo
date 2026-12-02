@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 288;
+  const HOOK_VER = 289;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -4979,6 +4979,8 @@
       return hidden.size;
     }
     if (kind !== "patch") return 0;
+    const wasReady = ncV2.ready;
+    let prevHost = ncV2.hostIds;
     if (!ncV2ApplyPatch(col)) {
       ncV2.ready = false;
       const stripped = ncV2StripKnownHidden(col);
@@ -4991,50 +4993,138 @@
     }
     const filtered = ncV2.order.filter((id) => !hidden.has(id));
     const filteredSet = new Set(filtered);
-    // 只为「该藏」的卡补 removals；正常离开 order 的卡交给宿主自己的 order/removals 处理，
-    // 不然它之后只靠 order 回来时宿主没数据，会出空卡。
-    const extraRemovals = [...ncV2.hostIds].filter((id) => {
-      if (filteredSet.has(id)) return false;
-      if (hidden.has(id)) return true;
-      const a = addrFromPatchId(id);
-      return Boolean(a) && hideAddrSet.has(a);
-    });
-    // 只有完整行（mode=all）才算「宿主本帧拿到了数据」；部分字段的 addition 仍要补完整行。
-    const addIds = new Set(
-      (Array.isArray(col.additions) ? col.additions : [])
-        .filter((a) => a && (!a.mode || a.mode === "all"))
-        .map((a) => ncV2RowId(a && a.data))
-        .filter(Boolean)
-    );
-    // 宿主没拿过数据、现在要显示的（白名单放行 / 从过滤里放出来）→ 补 additions。
-    const missingData = filtered.filter((id) => !ncV2.hostIds.has(id) && !addIds.has(id));
-    const changed = hidden.size > 0 || extraRemovals.length > 0 || missingData.length > 0;
+    if (!wasReady) {
+      // 自愈帧：ncV2ApplyPatch 已把 hostIds 设成本帧之后的完整 order。宿主帧前持有的
+      // 只能估：去掉 Worker 本帧新增的、补回 Worker 本帧删掉的。估错时宿主照旧要一帧 full。
+      const est = new Set(ncV2.hostIds);
+      const adds = Array.isArray(col.additions) ? col.additions : [];
+      for (let i = 0; i < adds.length; i += 1) est.delete(ncV2RowId(adds[i] && adds[i].data));
+      const rems0 = Array.isArray(col.removals) ? col.removals : [];
+      for (let i = 0; i < rems0.length; i += 1) {
+        const id = String(rems0[i] || "");
+        if (id) est.add(id);
+      }
+      prevHost = est;
+    }
+    // 影子里只有占位、补不了数据的 id 也记进 hostIds：这帧宿主会拒收并要 full，
+    // ncV2ApplyFull 会重设 hostIds，偏差不会延续。
     ncV2.hostIds = filteredSet;
     ncV2NoteHidden(hidden, "nc-v2-patch");
-    if (!changed) return 0;
-    if (Array.isArray(col.additions)) {
-      col.additions = col.additions.filter((a) => !hidden.has(ncV2RowId(a && a.data)));
-    } else {
-      col.additions = [];
+    const sane = ncV2SanitizePatchForHost(col, prevHost, filtered, filteredSet);
+    // 有被藏卡时 order 一定和 Worker 的不同（字符串通道要靠返回值决定是否重新序列化）。
+    if (!sane.changed && hidden.size === 0) return 0;
+    noteNcAfter("v2-patch", hidden.size, {
+      kind: 1,
+      replaces: col.order.replaces,
+      targetLen: filtered.length,
+      fixedRem: sane.fixedRem,
+      fixedAdd: sane.fixedAdd
+    });
+    return Math.max(1, hidden.size);
+  }
+  /**
+   * js-mcp 2026-12（GMGN `_app` 列 store 的 patch 校验）：removals 必须是宿主 map 里有的 id、
+   * additions 不能是宿主已有的、updates / observations / order 只能引用宿主 map，order 必须是
+   * 宿主 map 的完整排列。任何一条不满足 → `rejected` + `requestFull`，Worker 回一帧 full，
+   * 列表整页重建；空格 / 悬停暂停也挡不住重建（用户看到「暂停了还跳 CA」）。
+   * 旧逻辑把 Worker 对「被藏卡」的 removals（宿主从没拿到过）原样透传，开屏蔽后几乎每离开
+   * 一张被藏卡就触发一次 full。这里按宿主实际持有的 id 重写整帧，保证宿主一定接受。
+   * 宿主持有 = 上一帧 hostIds；本帧之后宿主持有 = filtered。
+   */
+  function ncV2SanitizePatchForHost(col, prevHost, filtered, filteredSet) {
+    const before = ncV2PatchSig(col);
+    // 1) removals：宿主有、但这帧之后不该再有的（离开 order 的 + 被藏的）。
+    const rems = [];
+    for (const id of prevHost) if (!filteredSet.has(id)) rems.push(id);
+    const remSet = new Set(rems);
+    const kept = new Set();
+    for (const id of prevHost) if (!remSet.has(id)) kept.add(id);
+    // 2) additions：每个宿主还没有、要显示的 id 恰好一条。
+    const workerAdds = new Map();
+    const srcAdds = Array.isArray(col.additions) ? col.additions : [];
+    for (let i = 0; i < srcAdds.length; i += 1) {
+      const a = srcAdds[i];
+      const id = ncV2RowId(a && a.data);
+      if (!id || !filteredSet.has(id)) continue;
+      const prev = workerAdds.get(id);
+      const full = !a.mode || a.mode === "all";
+      if (!prev || (full && prev.mode && prev.mode !== "all")) workerAdds.set(id, a);
     }
-    for (let i = 0; i < missingData.length; i += 1) {
-      const tok = ncV2.tokens.get(missingData[i]);
-      if (tok && !tok.__ncV2Stub) col.additions.push({ mode: "all", data: tok });
+    const additions = [];
+    let fixedAdd = 0;
+    for (let i = 0; i < filtered.length; i += 1) {
+      const id = filtered[i];
+      const wa = workerAdds.get(id);
+      if (kept.has(id)) {
+        // 宿主已有（之前由插件补过数据）而 Worker 又发了 addition：先移再加，数据用 Worker 新的。
+        if (wa) {
+          // 部分字段行（index 等）不能顶掉宿主手里的完整行：改用影子完整行，没有就不动。
+          let row = wa;
+          if (wa.mode && wa.mode !== "all") {
+            const tok = ncV2.tokens.get(id);
+            row = tok && !tok.__ncV2Stub ? { mode: "all", data: tok } : null;
+          }
+          if (row) {
+            rems.push(id);
+            kept.delete(id);
+            additions.push(row);
+          }
+        }
+        continue;
+      }
+      if (wa) {
+        additions.push(wa);
+        continue;
+      }
+      const tok = ncV2.tokens.get(id);
+      if (tok && !tok.__ncV2Stub) {
+        additions.push({ mode: "all", data: tok });
+        fixedAdd += 1;
+      }
+      // 影子里也没有数据（极少：自愈占位）：不补，让宿主按原机制要一帧 full。
     }
-    if (Array.isArray(col.updates)) col.updates = col.updates.filter((u) => !hidden.has(String(u && u.id)));
+    const hostNext = new Set(kept);
+    for (let i = 0; i < additions.length; i += 1) hostNext.add(ncV2RowId(additions[i].data));
+    const srcRems = Array.isArray(col.removals) ? col.removals : [];
+    let fixedRem = 0;
+    for (let i = 0; i < srcRems.length; i += 1) {
+      if (!prevHost.has(String(srcRems[i] || ""))) fixedRem += 1;
+    }
+    col.removals = rems;
+    col.additions = additions;
+    if (Array.isArray(col.updates)) {
+      const seenUp = new Set();
+      col.updates = col.updates.filter((u) => {
+        const id = String((u && u.id) || "");
+        if (!hostNext.has(id) || seenUp.has(id)) return false;
+        seenUp.add(id);
+        return true;
+      });
+    }
     if (Array.isArray(col.observations)) {
-      col.observations = col.observations.filter((o) => !hidden.has(String(o && o.id)));
+      col.observations = col.observations.filter((o) => hostNext.has(String((o && o.id) || "")));
     }
-    const rems = new Set(Array.isArray(col.removals) ? col.removals : []);
-    for (let i = 0; i < extraRemovals.length; i += 1) rems.add(extraRemovals[i]);
-    col.removals = [...rems];
     col.order = {
       ...(col.order && typeof col.order === "object" ? col.order : {}),
       targetLen: filtered.length,
       replaces: filtered.map((id, i) => ({ i, id }))
     };
-    noteNcAfter("v2-patch", hidden.size, { kind: 1, replaces: col.order.replaces, targetLen: filtered.length });
-    return Math.max(1, hidden.size);
+    return { changed: ncV2PatchSig(col) !== before, fixedRem, fixedAdd };
+  }
+  /**
+   * 只比较成员（排序后的 id 集合），不比顺序、不比 order 写法：Worker 的合法帧被改写成
+   * 等价的稠密 order 不算「改过」，调用方就不会每帧重新序列化 / 记过滤统计。
+   * order 只在有卡被藏或成员变了时才会和 Worker 的不等价，这两种情况上面的集合都会变。
+   */
+  function ncV2PatchSig(col) {
+    const ids = (list, pick) =>
+      Array.isArray(list) ? list.map(pick).sort().join(",") : "";
+    return [
+      ids(col.removals, (x) => String(x)),
+      ids(col.additions, (a) => ncV2RowId(a && a.data) + ":" + String((a && a.mode) || "all")),
+      ids(col.updates, (u) => String(u && u.id)),
+      ids(col.observations, (o) => String(o && o.id))
+    ].join("|");
   }
 
   /** 与 collectPumpRankData 同一套 newCreations 列；即将打满/已开盘不滤。 */

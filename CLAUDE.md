@@ -227,6 +227,7 @@ FlapFeeInfo/
 │   ├── nginx-*.conf / deploy-hk0.md / README.md
 │   └── _probe_*.py 等            # 调研脚本
 ├── tests/fee-core.test.js        # node --test：fee-core 样本 + 结构守护（打包前自动跑）
+├── tests/page-hook-v2-sanitize.test.js  # 开屏蔽后改写的 GMGN v2 patch 必须过宿主校验（0.9.21，打包前自动跑）
 ├── tools/                        # 长期使用的工具（不公开）
 │   ├── ctl.py                    # 远端运维：status/health/test/deploy/logs/restart/watchdog-*（无参数进菜单）
 │   ├── pack_extension.py         # 打包：校验版本号 → 跑 tests → 公开包 + 完整包 + dist/unpacked-full
@@ -1128,6 +1129,7 @@ python tools/ctl.py watchdog-run
  - `0.8.250`：`fee-core.js` 共享纯逻辑（平台注册表 + 单位换算/纯金库/篮子/尾号规则/复用状态机），`tests/` 17 项样本+结构守护，打包前必跑；平台只在 page-hook 判定，content 以 `entry.platform` 为准；金库屏蔽「纯金库不屏蔽」选项（`keepPureTaxVault`）；Long.xyz 预留（GMGN 带 `tax_allocation` 才画，点击 app.long.xyz）；厨师/慈善/回流箭头与底池同名（`💛→MRNAB`→`💛→MRNA`）；bootstrap 发金库 prefs 不再丢 `hideGenius`
  - `0.8.251`：资金接收白名单同时认 `marketing_recipients` / Dev / founder。host-fee 与 `/modes` 的 hide-addrs 不再绕过白名单；`hideAddrSet` 在有完整税字段时按当前名单重判，名单变化清空集合。尾号与金库不豁免
  - `0.8.252`：资金接收白名单每条地址可写备注（`allow[].note`，最多 32 字）。备注只给自己看，不参与匹配；只改备注不推页面、不清 `hideAddrSet`
+ - `0.9.21`：开屏蔽后 GMGN 快捷键空格暂停被打断。GMGN 列 store 严格校验 patch（removals / updates / observations / order 只能引用宿主 map，additions 不能重复，order 必须是完整排列），不过就 `requestFull`，full 重建无视暂停。`filterNcColumnV2InPlace` 每帧走 `ncV2SanitizePatchForHost`，按上一帧 `ncV2.hostIds` 重写整帧；旧逻辑透传 Worker 对被藏卡的 removals，被藏卡一离开就触发 full。`HOOK_VER` / `PAGE_HOOK_VER` 289
  - `0.9.20`：新创建重复代号排序改成固定元组（秒级 `created`，缺则首见时间 → 本页登记顺序 `seq` → 地址），不再用视口 top；每轮先登记列里靠下的卡。page-hook 全量帧（`index`）补发代号 + 创建时间（`queueCardMarkSymbolCreated`，不做 Dev 核对），fiber 路径从卡片往下找 `props.createdTimestamp`（`scrapeGmgnCardSymbolCreated`，v2 祖先 `props.data` 只剩 11 个字段）。`HOOK_VER` / `PAGE_HOOK_VER` 288
  - `0.9.19`：展示名一律按代币实际字符显示，最多 6 字，保留大小写（`KSTRB` 不再剥成 `KSTR`，`xTENCENT` → `xTENCE`，`XAUt0` 不再剥版本号）。只去空格 / 标点；`WBNB→BNB`，原生 / 稳定币报价（BNB/USDT/USD1/BTCB/ETH…）统一大写；保留旧缓存残名 `FXIO→FXION`，去掉 `NVDAON→NVDA`。比较两个符号改用 `Core.sameSymbol` / `symbolKey`（不分大小写），`basketSymbolMatchesDom` 仍认旧缓存剥过 B 的名；GMGN `/quotes/*.png` 文件名没有大小写，走 `compactStemSymbol` 大写。服务端 `compact_display_symbol` / `resolve_token_symbol` 同规则（不再 `.upper()`）。自定义颜色规则键大写匹配，旧规则（存的是剥过 B / 版本号的名）仍能命中。旧缓存（KV / SQLite / 本地 30 天）里已大写的名要等重查后才显示大小写。`CORE_VER` 13
  - `0.9.18`：`paintListCardFromCacheFast` 遇链上空 unknown（`isEmptyUnknownEntry`）：`tokenNeedsModesFetch` 为假（新鲜 / 退避中）直接 `renderMode` 画 `❓️未`；为真则画 ⏳ 后立刻 `queueToken`。修复卡片重新挂载（市值筛选 / 即将打满进出）后 ⏳ 卡 27–56s、期间不发请求

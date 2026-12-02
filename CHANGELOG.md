@@ -2,6 +2,12 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.21**：开了列表屏蔽（资金接收 / 尾号 / 金库）后，GMGN 战壕快捷键「按住空格暂停」不再被打断。用户截图：两个浏览器对比，装插件的那个按住空格、暂停图标亮着，「新创建」列仍在跳 CA；没装插件的不跳。js-mcp 2026-12-02（GMGN `_app` 列 store 的 patch 校验 + 战壕页实测）：
+  - GMGN 暂停只是不把新数据提交到显示层（`pausedColumns`），Worker 照常推 patch。页面校验每帧 patch：removals 必须是宿主 map 里有的 id，additions 不能是已有的，updates / observations / order 只能引用宿主 map，order 必须是 map 的完整排列。不满足就 `rejected` + `requestFull`，Worker 回一帧 full，整列重建，暂停挡不住重建。
+  - 旧的 `filterNcColumnV2InPlace` 把 Worker 对被藏卡的 removals 原样透传（宿主从来没拿到过这张卡），只在本帧有被藏卡 / 要补数据时才重写。被藏卡一离开列表就触发一次 full。实测（尾号屏蔽 `ffff`）：按住空格 20 秒内 `patch seq282 rem[f9ffff]` 后紧跟 `full seq282`，第 7 行被换成新币；不开屏蔽时同样 20 秒一行不动，松开后补进 6 枚。
+  - 现在开着屏蔽时每帧都按宿主实际持有的 id 重写（`ncV2SanitizePatchForHost`）：removals = 上一帧宿主有、这帧不该再有的；每个要显示、宿主还没有的 id 恰好一条 addition（优先用 Worker 的，没有就用影子数据）；宿主已有又收到 Worker addition 时先移再加；updates / observations 只留宿主有的；order 按过滤后的完整排列。影子里没有数据的占位（极少）保持原样，让宿主照旧要一帧 full 自愈。宿主已有、Worker 发来的却是部分字段行（`index` 等）时改用影子完整行，不顶掉完整数据。影子刚自愈的那一帧按「本帧 order − Worker 新增 + Worker 删除」估宿主持有。改动前后比较只看成员（排序后），Worker 合法帧换个写法不算改过。
+  - 样本：`tests/page-hook-v2-sanitize.test.js` 按 GMGN 校验规则跑 11 种帧（被藏卡离开 / 新币被藏 / 放出被藏卡 / 先移再加 / 部分字段行 / 占位 …），打包前自动跑。
+  - 复测（尾号屏蔽 `ffff`，快捷键开）：按住空格 24 / 25 秒列表不动，松开后补进 4 枚；`ffff` 不出现在新创建列，13 张卡都有徽章、没有空卡。不开屏蔽时这段代码不执行。`HOOK_VER` / `PAGE_HOOK_VER` 289
 - **0.9.20**：新创建重复代号不再错乱。用户截图：「镜子」两张卡（`0x51…7777`、`0x8a…7777`，都是 3m）一会儿是 `0x8a` 上色、`0x51` 红泡 2，一会儿两张都上色；另一个标签页里 `0x8a` 又是红泡 2。js-mcp 2026-11-30（GMGN 战壕）：
   - 排序不可靠。缺创建时间或同一秒时，按「各卡上次绘制时的视口 top」比先后。每张卡的 top 是在不同时刻量的，列表一滚动、新卡一插入就互相颠倒，两张卡各自绘制时都算出自己是第 1 个；标签页之间 session 合并不带 top，又退回各自的首见时间，所以两个标签编号不同。现在排序键是固定元组：秒级创建时间（没有就用首见时间）→ 本页首次登记顺序 → 地址；每轮先登记列里靠下（先出）的卡，同秒创建也有确定顺序。
   - 创建时间大多拿不到。GMGN columns-fields-v2 的全量帧（刷新、重连后的首屏）走 `index` 模式，不发卡片标记；卡片祖先 fiber 的 `props.data` 只剩 11 个字段（没有 `symbol` 和创建时间）。只有新推送的 `additions` 带 `created`（实测 `烤牛馍` 三枚相隔 3 秒、`猫` 五枚 30 秒内）。现在全量帧补发代号 + 创建时间（不触发 Dev 次数核对）；fiber 路径从卡片往下找子组件的 `props.createdTimestamp`（约 113–121 个节点，整列 26 张卡 2ms）。`HOOK_VER` / `PAGE_HOOK_VER` 288
