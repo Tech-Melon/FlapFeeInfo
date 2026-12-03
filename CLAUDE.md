@@ -590,7 +590,9 @@ python tools/ctl.py status|health|test|deploy|logs|restart ...
 # 交互菜单：python tools/ctl.py
 ```
 
-`deploy`：scp 核心 py 文件 + watchdog 单元 + `uv sync` + systemd restart/enable。
+`deploy`：scp 核心 py 文件 + watchdog 单元 + `uv sync` + systemd restart/enable。`health` / `test` 的 token 只在远端 shell 里展开，输出不含明文（2026-12-03）。
+
+SQLite 删大量行后文件不会变小（`auto_vacuum=0`）。2026-12-03 TTL 改 7 天后删了 31 万行，文件 1.6GB 里 1.48GB 是空页；停看门狗 + 服务 → 备份 → `VACUUM` → 拉起，停机 17s，变成 168MB（脚本 `_archive/2026-12-03/_run_vacuum_db.py`，备份 `server/_bak_db_20261203-212228.sqlite3`）。
 
 **抗挂死：**
 
