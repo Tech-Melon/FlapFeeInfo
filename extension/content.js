@@ -110,7 +110,29 @@
   const GMGN_MISSING_REQUEUE_MAX = 24;
   /** 热档最长：连续无热工作超过此时间退回稳态扫/防抖 */
   const HOT_PATH_HOLD_MS = 2500;
-  const PERSISTENT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  // 0.9.22：链上结果硬过期 7 天（原 30 天，与 Worker KV / 后端 SQLite 一致）。
+  const PERSISTENT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  /**
+   * 0.9.22 软过期：本地缓存距上次 /modes 确认（checked_at）超过 24h，照常先画，但后台再问一次 /modes。
+   * Worker 那边自己的副本也超过 24h 才回源（stale-while-revalidate），回包带 revalidating 时
+   * 20s 后补问一次拿新值。每个币每个标签页 24h 最多一次，另有每分钟上限。
+   */
+  const MODES_SOFT_TTL_MS = 24 * 60 * 60 * 1000;
+  const SOFT_REVALIDATE_PER_MIN = 24;
+  const REVALIDATE_FOLLOWUP_MS = 20 * 1000;
+  /**
+   * 宿主数据和链上缓存对不上 → 带 refresh 让 Worker 重查一次（Worker 自己的副本超过 1h 才回源）。
+   * 闸门见 fee-core refreshGate（ack / 每币 6h / 每币 7 天 3 次），另加每标签页令牌桶。
+   */
+  const HOST_REFRESH_BUCKET_CAP = 3;
+  const HOST_REFRESH_BUCKET_REFILL_MS = 2 * 60 * 1000;
+  /** 回包 fetched_at 距今在这个范围内，才算「刚查过链」（Worker refresh 阈值 1h + 余量）。 */
+  const HOST_REFRESH_FRESH_MS = 65 * 60 * 1000;
+  /** 推送 / fiber 来的宿主分配要同一签名隔 ≥3s 再见一次才算数（半包抖动不触发）。 */
+  const HOST_REFRESH_STABLE_MS = 3000;
+  const HOST_REFRESH_STABLE_MAX_MS = 10 * 60 * 1000;
+  const HOST_REFRESH_STORE_KEY = "flapFeeInfo.revalidate.v1";
+  const HOST_REFRESH_STORE_MAX = 1500;
   // Debot mount result cache (avoids getComputedStyle thrash every scan).
   const DEBOT_MOUNT_CACHE_MS = 4000;
   // GMGN list Tax chip mount cache (findTaxTag is expensive under virtual-list thrash).
@@ -1813,6 +1835,8 @@
       modeCache.get(tok) ||
       (isPersistentCacheHit(tok) ? persistentCache.get(tok) : null);
     if (!hostFeeCanSkipModes(entry) || geniusHostNeedsRecv(entry)) return false;
+    // 0.9.22：等着软过期重问 / refresh 的币不放（宿主齐套也要问这一次）。
+    if (revalidateWanted.has(tok)) return false;
     // 搜索行：只有 GMGN 搜索齐套才放掉；Debot 搜索仍等 /modes。
     if (searchOverlayModesTokens.has(tok)) {
       if (!searchOverlayHostReady(entry)) return false;
@@ -1837,6 +1861,14 @@
     const t = Number(entry && entry.fetched_at) || 0;
     if (t <= 0) return 0;
     return t < 1e12 ? t * 1000 : t;
+  }
+
+  /** 上次 /modes 确认这个条目的时间（ms）。没有就退回 fetched_at。 */
+  function entryCheckedAtMs(entry) {
+    if (!entry) return 0;
+    const c = Number(entry.checked_at) || Number(entry.checkedAt) || 0;
+    if (c > 0) return c;
+    return fetchedAtMs(entry) || Number(entry.fetchedAt) || 0;
   }
 
   function isEmptyUnknownEntry(entry) {
@@ -1891,6 +1923,8 @@
     if (ponsV2AddrSet.has(tok)) return false;
     if (isHostOnlyPoolAddr(tok)) return false;
     if (notGeniusAddrSet.has(tok) && !TARGET_TOKEN_RE.test(tok)) return false;
+    // 0.9.22：软过期 / 宿主对不上 / 补问。发出去时（queryModes）就摘掉，不会反复命中。
+    if (revalidateWanted.has(tok) && !shouldHideByCustomSuffix(tok)) return true;
     if (isGeniusFunToken(tok)) {
       if (shouldHideByCustomSuffix(tok)) return false;
       if (searchOverlayModesTokens.has(tok)) return !searchOverlayHostReady(cached);
@@ -2511,7 +2545,8 @@
       creatorDev: "Dev（发币人）",
       creatorOther: "创作者（非发币人地址）",
       platformInclCreator: "平台（含创作者份额，Dev 不拿税）",
-      flapPlatform: "Flap 平台"
+      flapPlatform: "Flap 平台",
+      thirdPartyTool: "第三方工具"
     },
     en: {
       taxAlloc: "Tax allocation",
@@ -2532,7 +2567,8 @@
       creatorDev: "Dev (launcher)",
       creatorOther: "Creator (not the launcher)",
       platformInclCreator: "Platform (incl. creator share, no Dev tax)",
-      flapPlatform: "Flap Platform"
+      flapPlatform: "Flap Platform",
+      thirdPartyTool: "Third-party tool"
     }
   };
 
@@ -2541,6 +2577,25 @@
 
   /** 「🎁 其实给钱包」：token → { v, at }（分配税收金库 / Split Vault；/modes 没有这个信息）。落 hostFacts 缓存。 */
   const vaultToWalletByToken = new Map();
+
+  /**
+   * token → GMGN「第三方工具」收款地址（0xdd80…7777 的 0x7eaf…4837）。份额已在 page-hook 并回分红，
+   * 这里只给悬浮窗显示「🧰 第三方工具 0x7e…4837 0%」（对齐 GMGN 页面）。只在内存。
+   */
+  const thirdPartyToolByToken = new Map();
+  function rememberThirdPartyTool(token, raw) {
+    const tok = String(token || "").toLowerCase();
+    if (!/^0x[a-f0-9]{36}(8888|7777)$/.test(tok) || !raw) return;
+    const addrs = Array.isArray(raw.third_party_tool_addrs)
+      ? raw.third_party_tool_addrs
+          .map((a) => String(a || "").toLowerCase())
+          .filter((a) => /^0x[a-f0-9]{40}$/.test(a))
+          .slice(0, 2)
+      : [];
+    if (addrs.length) boundedMapSet(thirdPartyToolByToken, tok, addrs);
+    // 带收款方的完整记录里没有工具 → 确定没有；半包不动。
+    else if (raw.flap_cut_known === true) thirdPartyToolByToken.delete(tok);
+  }
 
   /** token → GMGN s_tal 里的 Flap 平台抽成 bps（占总税）。只给悬浮窗还原总税口径用。 */
   const flapPlatformCutByToken = new Map();
@@ -2795,6 +2850,15 @@
       }
       const cut = Core.flapPlatformCutBps(tal);
       rememberFlapPlatformCut(token, cut, true);
+      try {
+        const norm = Core.normalizeFlapGmgnTal(tal);
+        rememberThirdPartyTool(token, {
+          third_party_tool_addrs: norm && norm.third_party_tool_addrs,
+          flap_cut_known: true
+        });
+      } catch (_tool) {
+        // ignore
+      }
       if (cut > 0 && feeTooltipAnchor === anchor && feeTooltipEl && !feeTooltipEl.hidden) {
         showFeeTooltip(anchor);
       }
@@ -2804,6 +2868,301 @@
       flapCutInflight.delete(token);
     }
   }
+
+  // ---------- 0.9.22 链上缓存重查：软过期 + 宿主对不上 ----------
+  // 两条入口最后都只是「下一批 /modes 带上这个币」，不另开请求：
+  //  1) 软过期（maybeSoftRevalidate）：本地条目超过 24h 没确认过 → 问一次，不带 refresh；
+  //     Worker 按它自己副本的年龄决定要不要回源（stale-while-revalidate）。
+  //  2) 宿主对不上（maybeRefreshOnHostMismatch）→ 带 refresh；Worker 副本超过 1h 才回源。
+  // 防无限重查：fee-core refreshGate（ack / 每币 6h / 每币 7 天 3 次，持久化）+ 每标签页令牌桶
+  // + 每币只有一个在途 refresh + Worker 每 isolate 每币 10 分钟一次 + 后端 10 分钟内不重复查链。
+  /** token → refreshGate 状态 { rt, ack, cs, at }，落 chrome.storage（刷新页面不清零） */
+  const hostRefreshRows = new Map();
+  let hostRefreshStoreReady = false;
+  let hostRefreshStoreDirty = false;
+  let hostRefreshStoreTimer = 0;
+  /** 下一批 /modes 要带上的币（软过期 / 补问 / refresh） */
+  const revalidateWanted = new Set();
+  /** 其中要带 refresh 的币 */
+  const refreshWanted = new Set();
+  /** token → { hostSig, host, sentAt }：refresh 已决定发出，等回包判定是否 ack */
+  const refreshInflight = new Map();
+  const REFRESH_INFLIGHT_MS = 10 * 60 * 1000;
+  /** token → { sig, at }：推送 / fiber 的宿主签名第一次出现的时间（稳定性） */
+  const hostSigSeen = new Map();
+  /** token → 本标签页上次软过期重问时间 */
+  const softAskedAt = new Map();
+  /** token → 上次按 revalidating 补问的时间 */
+  const followUpAt = new Map();
+  const REVALIDATE_WANTED_MAX = 300;
+  let refreshBucket = HOST_REFRESH_BUCKET_CAP;
+  let refreshBucketAt = Date.now();
+  let softWindowAt = 0;
+  let softWindowN = 0;
+  let revalidateFlushTimer = 0;
+
+  function loadHostRefreshStore() {
+    const done = () => {
+      hostRefreshStoreReady = true;
+    };
+    try {
+      if (!isExtensionContextValid() || !chrome.storage?.local) return done();
+      chrome.storage.local.get([HOST_REFRESH_STORE_KEY], (items) => {
+        try {
+          if (!chrome.runtime?.lastError) mergeHostRefreshRows(items && items[HOST_REFRESH_STORE_KEY]);
+        } catch {
+          // ignore
+        }
+        done();
+      });
+    } catch {
+      done();
+    }
+  }
+
+  /** 读盘 / 别的标签页写的状态合进内存：rt 取并集、ack 取更新的那份。 */
+  function mergeHostRefreshRows(raw) {
+    if (!raw || typeof raw !== "object") return;
+    const now = Date.now();
+    const W = Core.REFRESH_GATE_DEFAULTS.windowMs;
+    const ackTtl = Core.REFRESH_GATE_DEFAULTS.ackTtlMs;
+    for (const [tok, row] of Object.entries(raw)) {
+      if (!/^0x[a-f0-9]{40}$/.test(tok) || !row || typeof row !== "object") continue;
+      const cur = hostRefreshRows.get(tok) || {};
+      const rt = Array.from(
+        new Set(
+          [...(Array.isArray(row.rt) ? row.rt : []), ...(Array.isArray(cur.rt) ? cur.rt : [])]
+            .map(Number)
+            .filter((t) => t > 0 && now - t < W)
+        )
+      )
+        .sort((a, b) => a - b)
+        .slice(-Core.REFRESH_GATE_DEFAULTS.maxPerWindow);
+      const diskAt = Number(row.at) || 0;
+      const useDisk = diskAt > (Number(cur.at) || 0) && now - diskAt < ackTtl;
+      const next = { rt };
+      if (useDisk) {
+        next.ack = (Array.isArray(row.ack) ? row.ack : []).map(String).slice(-4);
+        next.cs = String(row.cs || "");
+        next.at = diskAt;
+      } else if (cur.at) {
+        next.ack = cur.ack;
+        next.cs = cur.cs;
+        next.at = cur.at;
+      }
+      if (!rt.length && !next.at) continue;
+      boundedMapSet(hostRefreshRows, tok, next);
+    }
+  }
+
+  function setHostRefreshRow(token, row) {
+    boundedMapSet(hostRefreshRows, token, row);
+    hostRefreshStoreDirty = true;
+    if (hostRefreshStoreTimer) return;
+    hostRefreshStoreTimer = window.setTimeout(() => {
+      hostRefreshStoreTimer = 0;
+      if (!hostRefreshStoreDirty) return;
+      hostRefreshStoreDirty = false;
+      try {
+        if (!isExtensionContextValid() || !chrome.storage?.local) return;
+        chrome.storage.local.get([HOST_REFRESH_STORE_KEY], (items) => {
+          try {
+            if (!chrome.runtime?.lastError) mergeHostRefreshRows(items && items[HOST_REFRESH_STORE_KEY]);
+            const now = Date.now();
+            const W = Core.REFRESH_GATE_DEFAULTS.windowMs;
+            const out = {};
+            const rows = Array.from(hostRefreshRows.entries()).slice(-HOST_REFRESH_STORE_MAX);
+            for (const [tok, r] of rows) {
+              const rt = (r.rt || []).filter((t) => now - t < W);
+              const ackLive = Number(r.at) > 0 && now - r.at < Core.REFRESH_GATE_DEFAULTS.ackTtlMs;
+              if (!rt.length && !ackLive) continue;
+              out[tok] = ackLive ? { rt, ack: r.ack || [], cs: r.cs || "", at: r.at } : { rt };
+            }
+            chrome.storage.local.set({ [HOST_REFRESH_STORE_KEY]: out }, () => {
+              void chrome.runtime?.lastError;
+            });
+          } catch {
+            // 扩展重载中
+          }
+        });
+      } catch {
+        // 扩展重载中
+      }
+    }, 3000);
+  }
+
+  function takeRefreshToken() {
+    const now = Date.now();
+    const gained = Math.floor((now - refreshBucketAt) / HOST_REFRESH_BUCKET_REFILL_MS);
+    if (gained > 0) {
+      refreshBucket = Math.min(HOST_REFRESH_BUCKET_CAP, refreshBucket + gained);
+      refreshBucketAt += gained * HOST_REFRESH_BUCKET_REFILL_MS;
+    }
+    if (refreshBucket >= HOST_REFRESH_BUCKET_CAP) refreshBucketAt = now;
+    if (refreshBucket < 1) return false;
+    refreshBucket -= 1;
+    return true;
+  }
+
+  function wantRevalidate(token, refresh) {
+    const tok = String(token || "").toLowerCase();
+    if (!/^0x[a-f0-9]{40}$/.test(tok) || !isModesQueueToken(tok)) return;
+    revalidateWanted.delete(tok);
+    revalidateWanted.add(tok);
+    if (refresh) refreshWanted.add(tok);
+    while (revalidateWanted.size > REVALIDATE_WANTED_MAX) {
+      const old = revalidateWanted.values().next().value;
+      revalidateWanted.delete(old);
+      refreshWanted.delete(old);
+    }
+    scheduleRevalidateFlush(refresh ? 400 : 1500);
+  }
+
+  /** 攒一会儿再入队，和正常扫卡的请求合成一批（不单独打 /modes）。 */
+  function scheduleRevalidateFlush(delayMs) {
+    if (revalidateFlushTimer) return;
+    revalidateFlushTimer = window.setTimeout(() => {
+      revalidateFlushTimer = 0;
+      if (!isExtensionContextValid() || !isTabVisible() || !revalidateWanted.size) return;
+      let n = 0;
+      for (const tok of Array.from(revalidateWanted)) {
+        queueToken(tok, { forceModes: true, deferFlush: true });
+        if (requestQueue.has(tok)) n += 1;
+      }
+      if (n) maybeFlushRequestQueue("revalidate");
+    }, Math.max(0, Number(delayMs) || 0));
+  }
+
+  /** queryModes 发出时调用：从待问集合摘掉，返回要带 refresh 的币。 */
+  function takeRevalidateForSend(tokens) {
+    const refresh = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (refreshWanted.has(t)) refresh.push(t);
+      revalidateWanted.delete(t);
+      refreshWanted.delete(t);
+    }
+    return refresh;
+  }
+
+  /** 软过期：resolveEntry 每次命中都会调，必须便宜。 */
+  function maybeSoftRevalidate(token, entry) {
+    if (!entry || entry.source_host || entry.__pons_v2 === true || entry.__poolOnly === true) return;
+    if (revalidateWanted.has(token)) return;
+    const at = entryCheckedAtMs(entry);
+    const now = Date.now();
+    if (!at || now - at < MODES_SOFT_TTL_MS) return;
+    const prev = softAskedAt.get(token);
+    if (prev && now - prev < MODES_SOFT_TTL_MS) return;
+    if (isFeeLoadingEntry(entry) || isEmptyUnknownEntry(entry)) return;
+    if (now - softWindowAt >= 60 * 1000) {
+      softWindowAt = now;
+      softWindowN = 0;
+    }
+    if (softWindowN >= SOFT_REVALIDATE_PER_MIN) return;
+    softWindowN += 1;
+    boundedMapSet(softAskedAt, token, now);
+    wantRevalidate(token, false);
+  }
+
+  function hostAllocSnapshot(e) {
+    return {
+      dividend_bps: Number(e.dividend_bps) || 0,
+      market_bps: Number(e.market_bps) || 0,
+      gift_bps: Number(e.gift_bps) || 0,
+      deflation_bps: Number(e.deflation_bps) || 0,
+      lp_bps: Number(e.lp_bps) || 0,
+      giggle_charity_bps: Number(e.giggle_charity_bps) || 0,
+      binance_charity_bps: Number(e.binance_charity_bps) || 0
+    };
+  }
+
+  /**
+   * 宿主分配和链上缓存对不上 → 让 Worker 重查一次。只看链上条目（prev 不是宿主占位）。
+   * 不参与的：Genius（GMGN 标签不可信，有自己的 /modes 链路）、pons / brew / 4444（只用宿主）、
+   * 金库 / 币股（篮子与归类口径另有修正）、宿主自己还缺数据的条目、Flap「新创建」半包
+   * （不带收款方，marketing 里混着平台 10%）。
+   */
+  function maybeRefreshOnHostMismatch(token, prev, host, raw) {
+    if (!hostRefreshStoreReady || !prev || !host || prev.source_host) return;
+    if (!TARGET_TOKEN_RE.test(token)) return;
+    if (isGeniusFeeEntry(prev, token) || isGeniusFeeEntry(host, token)) return;
+    if (host.__pons_v2 === true || host.__poolOnly === true) return;
+    if (host.platform === "brew" || host.platform === "four_pool" || host.platform === "longxyz") return;
+    if (host.__needsChain === true || host.__awaitSecurity === true) return;
+    if (prev.__needsChain === true || isFeeLoadingEntry(prev)) return;
+    if (prev.is_vault || host.is_vault || prev.is_stocks_vault || host.is_stocks_vault) return;
+    const flap = /(8888|7777)$/.test(token);
+    if (flap && raw.flap_cut_known !== true) return;
+    if (!Core.hostChainAllocMismatch(prev, host)) {
+      hostSigSeen.delete(token);
+      return;
+    }
+    const now = Date.now();
+    const busy = refreshInflight.get(token);
+    if (busy && now - busy.sentAt < REFRESH_INFLIGHT_MS) return;
+    const hostSig = Core.allocSig(host);
+    const chainSig = Core.allocSig(prev);
+    // 带收款方的 Flap 完整记录（HTTP / WSS）一次就算；其余（Four、fiber）同一签名隔 ≥3s 再见一次。
+    const trustedOnce = flap && raw.__fromFiber !== true;
+    if (!trustedOnce) {
+      const seen = hostSigSeen.get(token);
+      if (!seen || seen.sig !== hostSig || now - seen.at > HOST_REFRESH_STABLE_MAX_MS) {
+        boundedMapSet(hostSigSeen, token, { sig: hostSig, at: now });
+        return;
+      }
+      if (now - seen.at < HOST_REFRESH_STABLE_MS) return;
+    }
+    const row = hostRefreshRows.get(token);
+    if (!Core.refreshGate(row, now, hostSig, chainSig).ok) return;
+    if (!takeRefreshToken()) return;
+    setHostRefreshRow(token, Core.noteRefreshSent(row, now));
+    boundedMapSet(refreshInflight, token, { hostSig, host: hostAllocSnapshot(host), sentAt: now });
+    hostSigSeen.delete(token);
+    debugInfo("revalidate:host-mismatch", { token, hostSig, chainSig });
+    wantRevalidate(token, true);
+  }
+
+  /**
+   * refresh 的回包：Worker 真去查过链（fetched_at 很新）且仍对不上 → ack，同一对签名 7 天内不再查。
+   * Worker 没去查（配额 / 失败 / 副本不到 1h）→ 不 ack，冷却期照样挡着。
+   * 回包带 revalidating（后台查链中）→ 先不判，等 20s 后的补问。
+   */
+  function settleHostRefresh(token, entry, revalidatingSet) {
+    const st = refreshInflight.get(token);
+    if (!st) return;
+    const now = Date.now();
+    if (now - st.sentAt > REFRESH_INFLIGHT_MS) {
+      refreshInflight.delete(token);
+      return;
+    }
+    if (revalidatingSet && revalidatingSet.has(token)) return;
+    refreshInflight.delete(token);
+    const age = now - fetchedAtMs(entry);
+    if (!(fetchedAtMs(entry) > 0) || age > HOST_REFRESH_FRESH_MS) return;
+    if (!Core.hostChainAllocMismatch(entry, st.host)) return;
+    setHostRefreshRow(
+      token,
+      Core.noteRefreshAck(hostRefreshRows.get(token), now, st.hostSig, Core.allocSig(entry))
+    );
+    debugInfo("revalidate:acked", { token, hostSig: st.hostSig, chainSig: Core.allocSig(entry) });
+  }
+
+  /** 回包里的 revalidating：Worker 正在后台回源，20s 后补问一次（每币 10 分钟最多一次）。 */
+  function scheduleRevalidateFollowUps(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    const now = Date.now();
+    for (let i = 0; i < list.length && i < 48; i += 1) {
+      const t = String(list[i] || "").toLowerCase();
+      if (!/^0x[a-f0-9]{40}$/.test(t)) continue;
+      const prev = followUpAt.get(t);
+      if (prev && now - prev < REFRESH_INFLIGHT_MS) continue;
+      boundedMapSet(followUpAt, t, now);
+      window.setTimeout(() => wantRevalidate(t, false), REVALIDATE_FOLLOWUP_MS);
+    }
+  }
+
+  loadHostRefreshStore();
 
   // token -> full allocation result
   const modeCache = new Map();
@@ -7014,11 +7373,16 @@
 
   function resolveEntry(token) {
     if (!isBadgeAccessAllowed()) return null;
-    if (modeCache.has(token)) return modeCache.get(token);
+    if (modeCache.has(token)) {
+      const hit = modeCache.get(token);
+      maybeSoftRevalidate(token, hit);
+      return hit;
+    }
     if (isPersistentCacheHit(token)) {
       const entry = persistentCache.get(token);
       modeCache.set(token, entry);
       ingestFeeAndNotifyListHide(token, entry);
+      maybeSoftRevalidate(token, entry);
       return entry;
     }
     return null;
@@ -9350,7 +9714,7 @@
   }
 
   // 必须等于 page-hook.js HOOK_VER（打包脚本会校验），否则每页都会重复注入 page-hook。
-  const PAGE_HOOK_VER = "289";
+  const PAGE_HOOK_VER = "290";
   const PAGE_HOOK_INJECT_LOCK_ATTR = "data-flap-page-hook-inject-at";
   let pageHookBgInjectSent = false;
 
@@ -14811,7 +15175,12 @@
     if (shouldHideByCustomSuffix(tok)) return;
     const cachedHit = modeCache.get(tok);
     // 搜索弹层 forceModes：不走 host-fee 快路径。其余仅在真能 skip 时丢队。
-    if (options.forceModes !== true && !searchOverlayModesTokens.has(tok)) {
+    // 0.9.22：等着重问的币（revalidateWanted）同 forceModes，别被普通扫卡的 queueToken 摘出队列。
+    if (
+      options.forceModes !== true &&
+      !searchOverlayModesTokens.has(tok) &&
+      !revalidateWanted.has(tok)
+    ) {
       if (
         cachedHit &&
         ((hostFeeCanSkipModes(cachedHit) && !geniusHostNeedsRecv(cachedHit)) ||
@@ -15091,6 +15460,10 @@
       upstreamError: data.upstream_error || null
     });
     const confirmed = [];
+    const revalidatingSet = new Set(
+      (Array.isArray(data.revalidating) ? data.revalidating : []).map((t) => String(t).toLowerCase())
+    );
+    const checkedNow = Date.now();
     Object.entries(data.results || {}).forEach(([rawToken, result]) => {
       const token = String(rawToken).toLowerCase();
       if (geniusRecvAnswered.size > 5000) geniusRecvAnswered.clear();
@@ -15105,6 +15478,10 @@
       }
       const entry = normalizeResult(result);
       if (!entry) return;
+      // 软过期从这一刻重新计时（不看 fetched_at：Worker 可能先回旧副本、后台再回源）
+      entry.checked_at = checkedNow;
+      // 宿主对不上触发的 refresh：在任何「宿主优先」的提前 return 之前判定 ack。
+      settleHostRefresh(token, entry, revalidatingSet);
       if (
         result.platform === "geniusfun" ||
         entry.__geniusfun ||
@@ -15271,6 +15648,8 @@
         }
       }
     }
+    // 0.9.22：Worker 先回了旧副本、正在后台回源的币，20s 后补问一次拿新值。
+    scheduleRevalidateFollowUps(data.revalidating);
     // Soft-miss：CF 先回缓存，miss 后台填 → pending 需更快重试；true missing 略缓。
     const pendingSet = new Set(
       (data.pending || []).map((t) => String(t).toLowerCase())
@@ -15579,6 +15958,7 @@
       // 0.9.12：CORS 简单请求（text/plain、不带 Authorization / X-Flap-Device-Id），
       // 浏览器不再每次先发 OPTIONS 预检，Worker 请求量减半。key 放 body；
       // URL 的 lic=1 只是给 Cloudflare WAF 规则看的标记（无 key 的请求可在 Worker 之前拦掉）。
+      const refresh = takeRevalidateForSend(tokens);
       const body = {
         tokens,
         platforms: Object.fromEntries(
@@ -15588,6 +15968,8 @@
         // 0.9.9+：Worker 的急停 / 降频可以只管老版本（below_ver），新版本照常
         client_ver: EXTENSION_VERSION
       };
+      // 0.9.22：宿主和链上缓存对不上的币（每批最多 8 个，Worker 也会再限）
+      if (refresh.length) body.refresh = refresh.slice(0, 8);
       if (licenseAccessKey) {
         body.license_key = licenseAccessKey;
         if (licenseDeviceId) body.device_id = licenseDeviceId;
@@ -19989,6 +20371,7 @@
         quote_token: nextTok || prev.quote_token || ""
       };
       modeCache.set(token, entry);
+      persistChainEntryPatch(token, entry);
       applyModeToKnownCards(token, entry);
     }
   }
@@ -20127,6 +20510,14 @@
       const prev =
         modeCache.get(token) ||
         (!genius && !isGeniusFunToken(token) ? resolveEntry(token) : null);
+      rememberThirdPartyTool(token, raw);
+      // 0.9.22：宿主和链上缓存明显对不上 → 下一批 /modes 带 refresh 重查一次（闸门见函数内）。
+      // 只触发重查，不用宿主数据改链上条目。
+      try {
+        maybeRefreshOnHostMismatch(token, prev, entry, raw);
+      } catch (_rv) {
+        // ignore
+      }
       if (prev && !hostFeeEntryShouldApply(prev, entry)) {
         if (
           entry.platform === "brew" &&
@@ -20153,6 +20544,7 @@
           // 空 unknown 不被宿主覆盖，但悬浮窗的买卖税跟宿主合计（只改一次）。
           modeCache.set(token, prev);
           confirmed.push([token, prev]);
+          persistChainEntryPatch(token, prev);
         }
         continue;
       }
@@ -20172,6 +20564,7 @@
           if (absorbHigherBuySellTax(prev, entry)) {
             modeCache.set(token, prev);
             confirmed.push([token, prev]);
+            persistChainEntryPatch(token, prev);
           }
           continue;
         }
@@ -21673,11 +22066,29 @@
       const scaled = (emoji, key, bps) =>
         pushNative(emoji, key, Math.round(((Number(bps) || 0) * keep) / 10000));
       pushFlapTipRows(entry, scaled);
+      // 顺序对齐 GMGN 页面：分红 → 第三方工具 → Flap 协议
+      pushThirdPartyToolRows(rows, token);
       pushNative("🦋", "flapPlatform", flapCut);
       return rows;
     }
     pushFlapTipRows(entry, push);
+    pushThirdPartyToolRows(rows, token);
     return rows;
+  }
+
+  /** GMGN 列出的「第三方工具」收款方：链上不认、份额为 0（GMGN 页面也写 0%），只做提示。 */
+  function pushThirdPartyToolRows(rows, token) {
+    const addrs = token ? thirdPartyToolByToken.get(String(token).toLowerCase()) : null;
+    if (!addrs || !addrs.length) return;
+    for (let i = 0; i < addrs.length; i += 1) {
+      const a = addrs[i];
+      rows.push({
+        emoji: "🧰",
+        key: "thirdPartyTool",
+        text: `🧰 ${tipT("thirdPartyTool")} ${a.slice(0, 4)}…${a.slice(-4)}`,
+        pct: "0%"
+      });
+    }
   }
 
   function pushFlapTipRows(entry, push) {
@@ -23659,7 +24070,9 @@
                 creator_recv:
                   typeof value.creator_recv === "string" ? value.creator_recv.toLowerCase() : "",
                 creator_recv_kind: geniusCreatorRecvKind(value),
-                fetched_at: Math.floor(value.fetchedAt / 1000)
+                fetched_at: Math.floor(value.fetchedAt / 1000),
+                // 0.9.21 及以前没有 checkedAt：按 fetchedAt 算，升级后看到的旧缓存会各问一次 /modes。
+                checkedAt: Number(value.checkedAt) > 0 ? Number(value.checkedAt) : value.fetchedAt
               });
               const loaded = persistentCache.get(token);
               if (loaded && typeof Core.reclassNamedTaxFund === "function") {
@@ -23768,6 +24181,12 @@
     for (const [token, entry] of entries) {
       if (!confirmedModes.has(entry.mode) || !entry.label) continue;
       if (isGeniusFeeEntry(entry, token) && isGeniusEmptyUnknown(entry)) continue;
+      const fetchedAt =
+        typeof entry.fetchedAt === "number" && entry.fetchedAt > 0
+          ? entry.fetchedAt
+          : typeof entry.fetched_at === "number" && entry.fetched_at > 0
+            ? fetchedAtMs(entry)
+            : Date.now();
       persistentCache.set(token, {
         mode: entry.mode,
         label: entry.label,
@@ -23795,11 +24214,19 @@
         creator_recv: entry.creator_recv || "",
         creator_recv_kind: entry.creator_recv_kind || "",
         __geniusfun: entry.__geniusfun === true,
-        fetchedAt:
-          typeof entry.fetched_at === "number" ? entry.fetched_at * 1000 : Date.now()
+        fetchedAt,
+        // 上次 /modes 确认的时间（软过期看它，不看 fetched_at：Worker 回的旧副本 fetched_at 可能很早）
+        checkedAt: entryCheckedAtMs(entry) || fetchedAt
       });
     }
     persistCacheSoon();
+  }
+
+  /** 宿主只补了税率 / 底池名等字段的链上条目：落盘，刷新页面后不丢（以前要等下次 /modes 才顺带写）。 */
+  function persistChainEntryPatch(token, entry) {
+    if (!token || !entry || entry.source_host || !entry.label) return;
+    if (!confirmedModes.has(entry.mode)) return;
+    persistConfirmedModes([[token, entry]]);
   }
 
   let persistTimer = null;
@@ -23860,7 +24287,8 @@
           platform_bps: entry.platform_bps || 0,
           creator_recv: entry.creator_recv || "",
           creator_recv_kind: entry.creator_recv_kind || "",
-          fetchedAt
+          fetchedAt,
+          checkedAt: Number(entry.checkedAt) || fetchedAt
         };
       }
 

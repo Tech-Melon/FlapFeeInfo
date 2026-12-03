@@ -142,7 +142,8 @@ content 主流程：
   → modeCache 有可画结果：直接画；host-fee 齐套：直接画（hostFeeCanSkipModes）
   → 否则入 requestQueue（queueToken）→ 合批（MAX_BATCH_TOKENS=48）→ POST /modes
   → 回包 normalizeResult → modeCache → 画徽章 + 悬浮窗模型（buildTipModel）
-  → persistConfirmedModes → chrome.storage flapFeeInfo.modeCache.v5（30 天，800 条）
+  → persistConfirmedModes → chrome.storage flapFeeInfo.modeCache.v5（7 天，800 条；checkedAt 超过 24h 后台再问一次）
+  宿主条目和链上条目对不上（Core.hostChainAllocMismatch）→ 下一批 /modes 带 refresh（闸门见 4.3「重查」）
 ```
 
 `/modes` 请求的重试与退避（`missingRetryState`，`queueToken` 与 `tokenNeedsModesFetch` 都会检查，**任何入口都不得绕过**）：
@@ -157,7 +158,8 @@ content 主流程：
 
 ### 2.3 Worker（`cloudflare/worker.js`）
 
-- **缓存**：isolate 内存（10000 条）→ KV（30 天）。空 unknown 只进内存（6h），从不写 KV。KV 只写本次 miss 的 key。
+- **缓存**：isolate 内存（10000 条）→ KV（7 天，0.9.22 前 30 天）。空 unknown 只进内存（6h），从不写 KV。KV 只写本次 miss 的 key，以及后台回源（revalidate）拿到的新结果。
+- **软过期 / refresh（0.9.22）**：命中的结果超过 24h（`SOFT_TTL_SECONDS`），或插件 `refresh` 且超过 1h（`REFRESH_MIN_AGE_SECONDS`）：先回旧值，`ctx.waitUntil` 带 `revalidate` 回源，回包 `revalidating` 列出这些币。内存条目到期时先读 KV（别的 isolate 更新过就用 KV 的）。闸门：每 isolate 每币 10 分钟一次（成功失败都算）、每请求 ≤8、每 isolate 每分钟 ≤60、每授权 key（无 key 按 IP）每 10 分钟 ≤20 个 refresh；`refresh` 只认本批里的尾号币；回源拿到空 unknown 不覆盖已有分配。
 - **回源**：全部 miss（或剩下的全是 Genius）时 `wait_chain` 直等；混批先回命中，miss 进 `pending` 并 `ctx.waitUntil` 后台补。回源总预算 18s，429/5xx/网络错误按 200/500ms 重试，只重试缺的 token。
 - **负缓存纠错**：插件 `tax_hints` 表示宿主显示有税。空 unknown 且缓存 ≥120s 时当 miss，并在回源请求里带 `recheck`（`staleNegativeByHint`）。
 - **完整性**：缺 label / bps / `top_payout_*` 的旧条目、vault gift 旧 →BNB、Genius 缺 `creator_recv_kind` 都当 miss（4.3）。
@@ -181,7 +183,7 @@ content 主流程：
 | `nginx-*.conf` / `deploy-hk0.md` | 反代与部署说明 |
 | `_probe_*.py` / `_test_*_inline.py` / `_dump_raw_helper.py` | 只读调研脚本（不部署），按需 `uv run python _probe_xxx.py` |
 
-SQLite 表 `fee_modes(token, mode, fetched_at, payload)`，`payload` 存完整 JSON；无 payload 的旧行当 miss。正常结果 30 天，空 unknown 6 小时。
+SQLite 表 `fee_modes(token, mode, fetched_at, payload)`，`payload` 存完整 JSON；无 payload 的旧行当 miss。正常结果 7 天（`FLAP_FEE_CACHE_TTL_SECONDS`，0.9.22 前 30 天），空 unknown 6 小时。Worker 转来的 `revalidate`（60s 有效）：缓存超过 `FLAP_FEE_REVALIDATE_MIN_AGE_SECONDS`（默认 600）才跳过内存 / SQLite 查链；查链失败不动旧缓存；查到空 unknown 而旧缓存有分配时保留旧值、不写负缓存。
 
 ---
 
@@ -333,6 +335,8 @@ if lpBps > 0:              💧
 
 Flap 平台抽成（js-mcp 2026-11）：GMGN s_tal 对部分**已迁移外盘** Flap 币单列平台 10%（`marketing` 0.1 + `marketing_recipients` 仅一条 Flap Platform `0x8a08d98c…ab0e`）。内盘未见；同样已迁移、分红 100% 的币多数没有这一条，所以按收款方识别，不按内外盘门禁。链上 Helper 不含这份（`dividend_bps=10000`）。page-hook `gmgnTal()` 统一走 `Core.stripFlapPlatformTal`：剔除平台 → 其余 ÷(1-平台) 回到链上口径，`flap_platform_bps` 随 host-fee 传给 content；悬浮窗按总税还原并单列「🦋 Flap 平台」。WSS 半包缺收款方时按同 CA 已见平台份额兜底。**战壕「新创建」列（`newCreations`）的 s_tal 永远不带 `marketing_recipients`**（内盘同样有平台 10%，HTTP `token_fee_info` 才有），所以 content 悬浮时 `probeFlapPlatformCut` 按需拉 `token_fee_info`（只在悬浮、且推送 / 被动 XHR / 缓存都没有份额时；缓存见 10 节 `hostFacts.v1`），tooltip 分配行每次悬浮重算。徽章本身不按代币发 HTTP。服务端 / Worker 不改。
 
+GMGN「第三方工具」收款方（js-mcp 2026-12，`0xdd80…7777` / `0x1392…7777`）：s_tal `marketing_recipients` 除了 Flap 平台，还有普通钱包 `0x7eaf…4837`（总税 5.4%）。链上 Helper `dividend_bps=10000`、`market_bps=0`；GMGN 前端对这两个币写死「分红 90% / 第三方工具 0% / Flap 协议 10%」。fee-core `foldThirdPartyToolTal`（page-hook `gmgnTal` 对 Flap 尾号走 `Core.normalizeFlapGmgnTal` = 剔平台 + 并工具）：非金库、收款方不是平台 / 金库、地址不等于 `market_address` / `vault_address` → 份额并回分红；没有分红就标 `third_party_tool_unresolved` 交给 `/modes`。工具地址不进 `recv_addrs`，悬浮窗显示「🧰 第三方工具 0x7e…4837 0%」。徽章 `🦋BNCB | 💎→BNCB`。
+
 Flap 命名基金（`isVault=false`，收款地址在 v1 `marketingWallet`、v2 `vaultInfo.addr`）：`0xc7f501…f4a4` giggle fund 把 `marketBps` 挪进 🎓；`0x8b99f3…517d` Binance Charity 挪进 💛。CZ `0x28816c…9307` 仍是 👨‍🍳。旧缓存里基金地址仍挂着 `market_bps` 且慈善段为 0 时当 miss。
 
 ### 4.3 API 响应（`POST /modes`）
@@ -378,11 +382,15 @@ Flap 命名基金（`isVault=false`，收款地址在 v1 `marketingWallet`、v2 
 - 后端 SQLite：同上 stale gift 规则强制回源
 - Genius 空 unknown（税 0）先退避再封顶：后端第 N 次空结果距今满 `FLAP_FEE_GENIUS_EMPTY_RECHECK_DELAYS`（默认 `15,60,300` 秒）第 N 档才回源，3 次重查后仍空就按普通 6h 负缓存。计数 `genius_empty_n` 随 payload 进 SQLite（重启接着数）；`genius_rev` 是工厂白名单指纹（`fee_mode.GENIUS_RULES_REV`），加新工厂部署后旧负缓存满 15s 即重查。2026-11-24 v3 工厂未识别时没有这道闸：6 小时 5.3 万次链上重查，`wait_chain` 12 槽占满，Flap 新币跟着降级成 pending（⏳待加载）、319 次 503
 - **空结果 ≠ 请求失败**（后端）：空结果是链上确定答案（没有曲线 / 工厂不在白名单 / 合约 revert），会缓存并按上一条计次数。请求失败（RPC 超时、5xx、整批异常，以及「有曲线却读不到 `factory()` / 必需 view」「v3 `policyOf` 瞬时失败」）没有答案：不写缓存、不计空结果次数、不重置计数，只按 token 退避 `FLAP_FEE_CHAIN_FAIL_BACKOFF`（默认 `2,5,15,30,60` 秒，封顶 60s、不放弃），退避期内该 token 回 pending / missing。`/health` 的 `chain_fail_backoff_tokens` 是当前在退避里的数量
-- Genius v3 创作者税有期限（`feeDuration`，至少 1 年）：结果带 `creator_expires_at`，后端 / Worker 过期即当 miss 回源（到期后只剩平台费）。插件本地缓存不看这个字段（30 天内会随 `/modes` 刷新）
+- Genius v3 创作者税有期限（`feeDuration`，至少 1 年）：结果带 `creator_expires_at`，后端 / Worker 过期即当 miss 回源（到期后只剩平台费）。插件本地缓存不看这个字段（24h 软过期 / 7 天硬过期会随 `/modes` 刷新）
 - Genius v3 买卖税可不同：份额分母是「平台 + max(买, 卖)」，插件 `geniusShareToTokenBps` 同口径
 - Genius（`platform=geniusfun`、非 unknown）缺 `creator_recv_kind` 键：后端 / Worker / 插件 `chrome.storage` 三层都当 miss（等同删除，谁看谁回源，不主动扫）
 
-- 插件：`chrome.storage` key `flapFeeInfo.modeCache.v5`（30 天，最多 800 条）
+- 插件：`chrome.storage` key `flapFeeInfo.modeCache.v5`（7 天，最多 800 条；条目带 `checkedAt` = 上次 `/modes` 确认时间）
+- **重查（0.9.22）**：三层硬过期都是 7 天。另有两条重查入口，最后都只是「下一批 `/modes` 带上这个币」，不单独发请求：
+  - 软过期：插件条目 `checkedAt` 超过 24h，照常先画、后台问一次（每币每标签页 24h 一次，每分钟 ≤24 个）。Worker 自己的副本也超过 24h 才回源，回包 `revalidating` 时插件 20s 后补问一次（每币 10 分钟一次）
+  - 宿主对不上：`applyHostFeeEntries` 用 `Core.hostChainAllocMismatch` 比链上条目和宿主条目的四个桶（分红 / 收款 = 厨师 + 金库 + 慈善 / 销毁 / 回流，差 >3%；链上空 unknown 而宿主有分配也算），对不上就带 `refresh`。**只触发重查，宿主数据不写进链上条目**。不参与：Genius、host-only 平台、金库 / 币股、宿主 `__needsChain`、Flap 不带收款方的半包（`flap_cut_known` 不为真）。Four / fiber 要同一签名隔 ≥3s 见两次
+  - 防无限重查（GMGN 和后端口径永久不同时）：`Core.refreshGate` 三道闸（重查后链上刚查过仍对不上 → ack 这对签名 7 天；每币 6h 一次；每币 7 天 ≤3 次）存 `flapFeeInfo.revalidate.v1`，另加每标签页令牌桶（3 个，2 分钟补 1）和每币一个在途 refresh。改这块逻辑先补 `tests/fee-core.test.js` 的 refreshGate 样本
 
 ### 4.4 插件站点策略
 
@@ -1188,11 +1196,12 @@ python tools/ctl.py watchdog-run
  - `0.8.255`：搜索弹层屏蔽。厨师行用搜索回包 `recv_addrs` 对白名单；没有地址时按 👨‍🍳 百分比先藏，命中白名单后再显示。🎁 只走金库开关。`hideAddrSet` 仍要求有收款地址
  - `0.8.254`：完整包剪切板。钱包地址 / 定链失败不再抢其它输入框焦点；同一段 GMGN 定链最多 3 次（2s / 20s），之后停住。确认钱包仍不打开 K 线
  - `0.8.253`：悬浮窗买卖税对齐 GMGN 合计税率（`total_buy_tax`，含池子费；宿主更高则保留）。战壕纤维、搜索和 K 线同一套。尾号 4444 只画底池（`🖐️`，不打 `/modes`）。brew 只用 GMGN 宿主数据，有 `s_tal` 再画分配，不打 `/modes`；无分配的后续包不盖已画出的分红。K 线先认 launchpad，裸 6666 未确认前不打 `/modes`，认出 brew 后丢掉 Genius 缓存。`CORE_VER` 4，`HOOK_VER` / `PAGE_HOOK_VER` 209
-- 插件当前版本：见 `extension/manifest.json`（**0.9.16**，公开无剪切板）
-- page-hook：`HOOK_VER` **285**；fee-core `CORE_VER` **11**（公开无 writeText 钩；完整包另注 `page-hook-clip.js`）；`content.js` / `tax-recv-bootstrap.js` 的 `PAGE_HOOK_VER` 必须相同（`tools/pack_extension.py` 会校验）
+- 插件当前版本：见 `extension/manifest.json`（**0.9.22**，公开无剪切板）
+- page-hook：`HOOK_VER` **290**；fee-core `CORE_VER` **14**（公开无 writeText 钩；完整包另注 `page-hook-clip.js`）；`content.js` / `tax-recv-bootstrap.js` 的 `PAGE_HOOK_VER` 必须相同（`tools/pack_extension.py` 会校验）
 - 底池与分红着色：`flapFeeInfo.symbolStyle.v1` = `{ enabled, syncBorder, rules:[{id,match,label,color,enabled}] }`（最多 24；match 对展示名，label 可选如纳指；左右半边文字上色；`syncBorder` 默认关，开则边框跟代币色、底色仍跟 💎/👨‍🍳；同 ticker 分红复用底池规则；**BNB/ETH/USD* 底池且分红是别的代币时整枚跟分红色，分红未设色则回退底池色**。读时合并旧 `poolColor.v1` / `divColor.v1`）
 - 定链缓存：`flapFeeInfo.clipJump.chainCache.v2` = `{ [ca]: { chain, kind:"token", at } }`（仅完整包；只存已确认代币）
 - 缓存 key 升级：改持久化字段时 bump `flapFeeInfo.modeCache.vN`（当前 `v5`）
+- 重查闸门：`flapFeeInfo.revalidate.v1` = `{ [ca]: { rt:[ms…], ack?:[宿主签名…], cs?:链上签名, at? } }`（`rt`=最近 7 天的 refresh 时间，≤3 个；`ack`/`cs`/`at`=重查后仍对不上的签名对，7 天；最多 1500 个币；多标签页写盘时合并）
 - 宿主事实：`flapFeeInfo.hostFacts.v1` = `{ [ca]: { c?, ca?, n?, w?, wa? } }`（`c`=Flap 平台占总税 bps、`ca` 写入时间，7 天；`n`=确定没有平台份额的时间，6 小时；`w`=🎁 其实给钱包 1/0、`wa` 写入时间，7 天）。WSS 推送、被动 XHR、悬浮补查拿到**确定**结果都回写（值变立刻写，值不变 12h 刷新时间）；「新创建」推送不带收款方 / 不带 `vault_factory` 时不动缓存。徽章、悬浮窗、屏蔽先读这里。旧 key `flapPlatformCut.v1` 读后迁移删除  
 - 显示偏好：`flapFeeInfo.displayPrefs.v1`（popup + content 共享；`hoverTip` 默认 `false`；`chainBsc`/`chainRh` 默认 `true`，关则不画该链 CA 徽章）  
 - 徽章主题：`flapFeeInfo.badgeTheme.v1` = `dark`（默认）| `light`  

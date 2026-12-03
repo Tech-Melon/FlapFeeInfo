@@ -5,7 +5,7 @@
  */
 (function (root) {
   // API 变更必须 +1：插件重载不刷页时 MAIN world 里还留着旧版，同版号会跳过加载。
-  const CORE_VER = 13;
+  const CORE_VER = 14;
   if (root.__flapFeeCore && root.__flapFeeCore.ver === CORE_VER) return;
 
   const TARGET_TOKEN_RE = /^0x[a-fA-F0-9]{36}(8888|7777|ffff)$/i;
@@ -670,13 +670,20 @@
     return "";
   }
 
-  /** GMGN marketing_recipients 里的 Flap 平台收款方（地址或别名命中其一）。 */
+  /**
+   * GMGN marketing_recipients 里的 Flap 平台收款方（地址、别名或 role 命中其一）。
+   * js-mcp 2026-12：GMGN 给平台这一条加了 role:"platform_protocol"（前端按 role==="protocol" 认），
+   * 部分币（0x1392…7777）还没有这个字段，所以地址 / 别名照旧认。
+   */
   function isFlapPlatformRecipient(row) {
     if (!row) return false;
     if (typeof row !== "object") return evmAddr40(row) === FLAP_PLATFORM_RECV;
     if (evmAddr40(row.address || row.addr || row.wallet) === FLAP_PLATFORM_RECV) return true;
     const alias = recipientAliasText(row).trim();
-    return /^flap\s*platform$/i.test(alias) || /^flap\s*平台$/i.test(alias);
+    if (/^flap\s*platform$/i.test(alias) || /^flap\s*平台$/i.test(alias)) return true;
+    // role 是通用的「协议方」标记，Genius 平台也可能带：只在没有别名、或别名是 Flap 时认。
+    const role = String(row.role || "").trim().toLowerCase();
+    return role === "platform_protocol" && (!alias || /flap/i.test(alias));
   }
 
   function recipientShare(row) {
@@ -763,6 +770,200 @@
     out.flap_platform_bps = cut;
     if (fromRecipients && strippedTalCache) strippedTalCache.set(tal, out);
     return out;
+  }
+
+  // ---------- GMGN「第三方工具」收款方（js-mcp 2026-12） ----------
+  // 0x1392…7777 / 0xdd80…7777：s_tal 是 dividend 0.846 + marketing 0.154，marketing_recipients 里
+  // 除了 Flap 平台（总税 10%），还有一个普通钱包 0x7eaf…4837（总税 5.4%）。链上 Helper 不认这份
+  // （market_bps=0，营销钱包 = market_address 拿 0），GMGN 前端也把这两个币写死成
+  // 「分红 90% / 第三方工具 0% / Flap 协议 10%」。不处理的话宿主数据是 💎94%👨‍🍳6%：
+  // 战壕没缓存时画错，资金接收屏蔽还会把它误藏。
+  // 识别：非金库；收款方不是 Flap 平台、不是金库、地址不等于 market_address / vault_address。
+  // 有分红：并回分红（与链上、GMGN 页面一致）。没有分红：不猜，标 unresolved 交给 /modes。
+  const foldedToolCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+
+  function talBucketKey(tal, keys) {
+    for (let i = 0; i < keys.length; i += 1) {
+      const v = tal[keys[i]];
+      if (v != null && v !== "") return keys[i];
+    }
+    return "";
+  }
+
+  function foldThirdPartyToolTal(tal) {
+    if (!tal || typeof tal !== "object" || tal.third_party_tool_bps != null) return tal;
+    if (tal.is_vault === true || tal.vault_factory) return tal;
+    const recs = Array.isArray(tal.marketing_recipients) ? tal.marketing_recipients : null;
+    if (!recs || !recs.length) return tal;
+    if (foldedToolCache) {
+      const hit = foldedToolCache.get(tal);
+      if (hit) return hit;
+    }
+    const own = new Set();
+    const m = evmAddr40(tal.market_address);
+    const v = evmAddr40(tal.vault_address);
+    if (m) own.add(m);
+    if (v) own.add(v);
+    // 没有营销钱包可以对照，不判（否则真厨师会被当成工具）。
+    if (!own.size) return tal;
+    let toolShare = 0;
+    const toolAddrs = [];
+    const rest = [];
+    for (let i = 0; i < recs.length; i += 1) {
+      const row = recs[i];
+      const a = row && typeof row === "object" ? evmAddr40(row.address || row.addr || row.wallet) : "";
+      const s = row && typeof row === "object" ? recipientShare(row) : 0;
+      if (!a || s <= 0 || isFlapPlatformRecipient(row) || row.is_vault === true || own.has(a)) {
+        rest.push(row);
+        continue;
+      }
+      toolShare += s;
+      if (toolAddrs.length < 4) toolAddrs.push(a);
+    }
+    if (!(toolShare > 0)) return tal;
+    const mkt = talMarketingBps(tal);
+    const tool = Math.min(mkt, Math.round(mkt * Math.min(1, toolShare)));
+    if (!(tool > 0)) return tal;
+    const divKey = talBucketKey(tal, TAL_BUCKET_KEYS[0]);
+    const div = divKey ? ratioToBps(tal[divKey]) : 0;
+    const out = { ...tal, third_party_tool_addrs: toolAddrs };
+    if (!(div > 0)) {
+      out.third_party_tool_bps = 0;
+      out.third_party_tool_unresolved = true;
+    } else {
+      const mktKey = talBucketKey(tal, MARKETING_KEYS);
+      const newMkt = Math.max(0, mkt - tool);
+      out[divKey] = Math.min(10000, div + tool) / 10000;
+      if (mktKey) out[mktKey] = newMkt / 10000;
+      const kept = [];
+      for (let i = 0; i < rest.length; i += 1) {
+        const row = rest[i];
+        if (row && typeof row === "object" && newMkt > 0) {
+          kept.push({ ...row, share: Math.min(1, (recipientShare(row) * mkt) / newMkt) });
+        } else if (newMkt > 0) {
+          kept.push(row);
+        }
+      }
+      if (kept.length) out.marketing_recipients = kept;
+      else delete out.marketing_recipients;
+      out.third_party_tool_bps = tool;
+    }
+    if (foldedToolCache) foldedToolCache.set(tal, out);
+    return out;
+  }
+
+  /**
+   * GMGN s_tal → 链上口径：先剔 Flap 平台抽成，再并回第三方工具份额。
+   * 只给 Flap 尾号币用（Genius / Four 的收款方结构不同，调用方自己门禁）。
+   */
+  function normalizeFlapGmgnTal(raw, knownCutBps) {
+    return foldThirdPartyToolTal(stripFlapPlatformTal(raw, knownCutBps));
+  }
+
+  // ---------- 宿主数据 vs 链上缓存：对不上时触发一次链上重查（0.9.22） ----------
+  // 只比四个桶：分红 / 收款（厨师 + 金库 + 慈善合并，避免金库 / 慈善归类口径不同）/ 销毁 / 回流。
+  const ALLOC_MISMATCH_TOL_BPS = 300;
+
+  function allocBuckets(e) {
+    const n = (k) => Math.max(0, Math.round(Number(e && e[k]) || 0));
+    return {
+      d: n("dividend_bps"),
+      r: n("market_bps") + n("gift_bps") + n("giggle_charity_bps") + n("binance_charity_bps"),
+      b: n("deflation_bps"),
+      l: n("lp_bps")
+    };
+  }
+
+  /** 桶签名（按 100 bps 取整，吸收 GMGN 0.297/0.109 这类小数误差）。 */
+  function allocSig(e) {
+    const b = allocBuckets(e);
+    const r = (x) => Math.round(x / 100);
+    return `d${r(b.d)}r${r(b.r)}b${r(b.b)}l${r(b.l)}`;
+  }
+
+  /**
+   * 宿主分配与链上缓存是否「明显」对不上。
+   * 宿主没分配（只有 Tax 的占位）→ 不算；链上空 unknown 而宿主有分配 → 算；
+   * 否则任一桶差超过 tol（默认 3%）才算。
+   */
+  function hostChainAllocMismatch(chain, host, tolBps) {
+    if (!chain || !host) return false;
+    const tol = Number.isFinite(Number(tolBps)) ? Number(tolBps) : ALLOC_MISMATCH_TOL_BPS;
+    const h = allocBuckets(host);
+    const c = allocBuckets(chain);
+    const hostTotal = h.d + h.r + h.b + h.l;
+    if (hostTotal <= 0) return false;
+    if (c.d + c.r + c.b + c.l <= 0) return true;
+    return (
+      Math.abs(h.d - c.d) > tol ||
+      Math.abs(h.r - c.r) > tol ||
+      Math.abs(h.b - c.b) > tol ||
+      Math.abs(h.l - c.l) > tol
+    );
+  }
+
+  /**
+   * 重查闸门（纯函数，状态由调用方持久化）。防无限重查的三道闸：
+   *  1) 已确认过的分歧：重查后链上仍是 chainSig、宿主仍是 hostSig → 记 ack，ackTtl 内同一对不再查。
+   *     GMGN 与后端解析口径永久不同（平台抽成、第三方工具、取整、Genius 标签……）就停在这里。
+   *     ack 最多记 4 个宿主签名，宿主在几种半包之间来回跳也不会轮流触发。
+   *  2) 每个币 cooldown 内最多 1 次。
+   *  3) 每个币 window 内最多 maxPerWindow 次（硬上限，不管签名怎么变）。
+   * row: { rt?: number[], ack?: string[], cs?: string, at?: number }
+   */
+  const REFRESH_GATE_DEFAULTS = Object.freeze({
+    cooldownMs: 6 * 60 * 60 * 1000,
+    windowMs: 7 * 24 * 60 * 60 * 1000,
+    maxPerWindow: 3,
+    ackTtlMs: 7 * 24 * 60 * 60 * 1000,
+    ackMax: 4
+  });
+
+  function refreshGateOpts(opts) {
+    return { ...REFRESH_GATE_DEFAULTS, ...(opts && typeof opts === "object" ? opts : {}) };
+  }
+
+  function refreshGate(row, now, hostSig, chainSig, opts) {
+    const o = refreshGateOpts(opts);
+    const r = row && typeof row === "object" ? row : {};
+    if (
+      r.cs === chainSig &&
+      Array.isArray(r.ack) &&
+      r.ack.indexOf(hostSig) !== -1 &&
+      now - (Number(r.at) || 0) < o.ackTtlMs
+    ) {
+      return { ok: false, reason: "acked" };
+    }
+    const rts = (Array.isArray(r.rt) ? r.rt : []).filter(
+      (t) => Number(t) > 0 && now - Number(t) < o.windowMs
+    );
+    if (rts.length >= o.maxPerWindow) return { ok: false, reason: "cap" };
+    const last = rts.length ? Math.max(...rts) : 0;
+    if (last && now - last < o.cooldownMs) return { ok: false, reason: "cooldown" };
+    return { ok: true, reason: "" };
+  }
+
+  function noteRefreshSent(row, now, opts) {
+    const o = refreshGateOpts(opts);
+    const r = row && typeof row === "object" ? { ...row } : {};
+    const rts = (Array.isArray(r.rt) ? r.rt : []).filter(
+      (t) => Number(t) > 0 && now - Number(t) < o.windowMs
+    );
+    rts.push(now);
+    r.rt = rts.slice(-o.maxPerWindow);
+    return r;
+  }
+
+  function noteRefreshAck(row, now, hostSig, chainSig, opts) {
+    const o = refreshGateOpts(opts);
+    const r = row && typeof row === "object" ? { ...row } : {};
+    const same = r.cs === chainSig && now - (Number(r.at) || 0) < o.ackTtlMs;
+    const list = same && Array.isArray(r.ack) ? r.ack.filter((s) => s !== hostSig) : [];
+    list.push(hostSig);
+    r.ack = list.slice(-o.ackMax);
+    r.cs = chainSig;
+    r.at = now;
+    return r;
   }
 
   // ---------- Flap 分配税收金库（Split Vault） ----------
@@ -917,6 +1118,15 @@
     isFlapPlatformRecipient,
     flapPlatformCutBps,
     stripFlapPlatformTal,
+    foldThirdPartyToolTal,
+    normalizeFlapGmgnTal,
+    allocBuckets,
+    allocSig,
+    hostChainAllocMismatch,
+    refreshGate,
+    noteRefreshSent,
+    noteRefreshAck,
+    REFRESH_GATE_DEFAULTS,
     isSplitVaultFactory,
     taxInnerReuseStep
   });

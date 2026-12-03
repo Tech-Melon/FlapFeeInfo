@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 289;
+  const HOOK_VER = 290;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -861,7 +861,12 @@
     const addr = gmgnAddr(item);
     const known = addr ? flapPlatformCutByAddr.get(addr) || 0 : 0;
     if (!known && !Array.isArray(raw.marketing_recipients)) return raw;
-    const tal = Core.stripFlapPlatformTal(raw, known);
+    // Flap 尾号币再并回「第三方工具」份额（0xdd80…7777 这类，见 fee-core foldThirdPartyToolTal）。
+    // Genius / Four 的收款方结构不同（Genius 平台也不等于 market_address），不走这一步。
+    const flapSuffix = /^0x[a-f0-9]{36}(8888|7777)$/.test(addr) && gmgnNormalizePlatform(item) !== "geniusfun";
+    const tal = flapSuffix
+      ? Core.normalizeFlapGmgnTal(raw, known)
+      : Core.stripFlapPlatformTal(raw, known);
     const cut = tal && Number(tal.flap_platform_bps);
     if (addr && cut > 0 && cut !== known) {
       flapPlatformCutByAddr.delete(addr);
@@ -2548,6 +2553,7 @@
       entry.__poolOnly ? 1 : 0,
       entry.flap_platform_bps || 0,
       entry.flap_cut_known ? 1 : 0,
+      (entry.third_party_tool_addrs || []).join("+"),
       entry.vault_to_wallet === true ? 1 : entry.vault_to_wallet === false ? 0 : -1
     ].join("|");
   }
@@ -2983,6 +2989,8 @@
         dividendNeedsChain ||
         vaultNeedsBasket ||
         ask ||
+        // 有第三方工具收款方、却没有分红可并：宿主口径不可信，交给 /modes。
+        tal.third_party_tool_unresolved === true ||
         hostFeeBasketNeedsHydration(basket_assets, isStockVault, {
           is_vault,
           is_stocks_vault,
@@ -3009,6 +3017,11 @@
         .toLowerCase(),
       recv_addrs: Core.taxRecvAddresses(item, tal),
       flap_platform_bps: Number(tal.flap_platform_bps) || 0,
+      // 第三方工具：份额已并回分红（链上口径），地址只给悬浮窗展示。
+      third_party_tool_bps: Number(tal.third_party_tool_bps) || 0,
+      third_party_tool_addrs: Array.isArray(tal.third_party_tool_addrs)
+        ? tal.third_party_tool_addrs.slice(0, 4)
+        : [],
       // 这包能否确定平台份额：剔过平台、带收款方列表、或 HTTP 完整记录（dev_fee）。
       // 「新创建」推送不带收款方，不能当成「没有平台份额」。
       flap_cut_known:
