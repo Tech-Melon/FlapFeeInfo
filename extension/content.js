@@ -3931,14 +3931,16 @@
     for (let ri = 0; ri < roots.length; ri += 1) {
       const root = roots[ri];
       if (!root?.querySelectorAll) continue;
+      // GMGN 只认站内 /bsc/token/ 路由；`/token/bsc/` 是 Debot 路由，在 GMGN 上只会命中外链（如 CMC 官网）。
       const anchors = root.querySelectorAll(
-        "[href*='/bsc/token/0x'], [href*='/token/bsc/']"
+        isGmgnHost() ? "[href*='/bsc/token/0x']" : "[href*='/bsc/token/0x'], [href*='/token/bsc/']"
       );
       const lim = Math.min(anchors.length, OVERLAY_MAX_CANDIDATES);
       for (let i = 0; i < lim; i += 1) {
         if (painted >= maxPaint) break;
         const a = anchors[i];
         if (!(a instanceof HTMLElement)) continue;
+        if (isGmgnHost() && !isGmgnSiteTokenLink(a)) continue;
         const href = a.getAttribute("href") || a.href || "";
         if (!isBscTaxTokenHref(href)) continue;
         const token = normalizeToken(href);
@@ -8134,12 +8136,30 @@
     );
   }
 
+  /**
+   * GMGN 站内代币链接（相对路径 /bsc/token/… 或 gmgn.ai 绝对地址）。
+   * js-mcp 2026-12-19：搜索行里项目方填的官网可能是 `https://dex.coinmarketcap.com/token/bsc/0x…7777`，
+   * 以前按 `/token/bsc/`（Debot 路由）也认，官网小图标被当成一张卡、行里多画一枚徽章。
+   */
+  function isGmgnSiteTokenLink(el) {
+    const href = (el instanceof Element && el.getAttribute("href")) || "";
+    if (!/\/bsc\/token\/0x/i.test(href)) return false;
+    if (!/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(href)) return true;
+    try {
+      return new URL(href, location.href).hostname.endsWith("gmgn.ai");
+    } catch (_u) {
+      return false;
+    }
+  }
+
   /** GMGN search rows already expose an outer /bsc/token/<CA> link. */
   function findGmgnOverlayCard(node) {
     if (!(node instanceof HTMLElement)) return null;
-    const link = node.closest?.(
-      "[href*='/bsc/token/0x'], [href*='/token/bsc/']"
-    );
+    let link = node.closest?.("[href*='/bsc/token/0x']");
+    // 外链（官网 / 浏览器）嵌在行里时继续往上找站内整行链接。
+    while (link instanceof HTMLElement && !isGmgnSiteTokenLink(link)) {
+      link = link.parentElement?.closest?.("[href*='/bsc/token/0x']") || null;
+    }
     if (!(link instanceof HTMLElement)) return null;
     const href = link.getAttribute("href") || "";
     return isBscTaxTokenHref(href) ? link : null;

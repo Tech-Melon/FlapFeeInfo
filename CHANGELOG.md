@@ -2,6 +2,7 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.24**：GMGN 搜索行不再在官网图标旁多画一枚徽章。js-mcp 2026-12-19（搜「币安链不打羊」）：`0x9bda…7777`、`0x00cb…7777`、`0x7b34…7777` 的官网链接是 `https://dex.coinmarketcap.com/token/bsc/0x…7777`。`fastPaintOverlayFromCache` 在 GMGN 上也用 Debot 路由选择器 `[href*='/token/bsc/']`，`findGmgnOverlayCard` 同样认它，官网小图标被当成一张卡：没有列、没有短地址，走 0.9.23 的 `inline` 兜底接在图标后面（0.9.23 前是无坐标 absolute，叠在图标附近）。用已发布的 0.9.23 复现：这 3 行每行 2 枚（`ext-link:inline` + `row:mc-head`）。现在 `isGmgnSiteTokenLink` 只认站内代币链接（相对 `/bsc/token/…` 或 `gmgn.ai` 主机），GMGN 弹层扫描只用 `/bsc/token/` 选择器并逐个过滤外链，外链嵌在行里时继续往上找整行链接；Debot 不变。复测 16 行，每行 1 枚，外链里 0 枚
 - **0.9.23**：GMGN 钱包详情弹窗不再盖住代币名；搜索框徽章位置可选。js-mcp 2026-12-19：
   - **钱包详情弹窗**（点任意钱包地址弹出的 `pi-modal`，`role=dialog`）：「最近盈亏 / 持有代币」每行是 `<a href="/bsc/token/…">`（248×39，flex），插件把它当搜索弹层行处理。搜索行的三种挂法（L 上方 / 短地址行 / L-H 列上方）在这里都找不到落点：行里没有 `L` 列，也没有 `0x…7777` 短地址文字。`placeOverlayBadgeOnAddress` 却在找短地址之前就写了 `data-fee-overlay-pos="address"` 并把徽章塞进行里，CSS 给了 `position:absolute`、代码没给 `left/top`，徽章落在 flex 容器起点（行最左侧），约 100px 宽、不透明，盖住星标、头像和代币名前半段，徽章长时名字整个看不见。改前实测 28 枚全部 `left` = 行左边、和代币名重叠；打开一次弹窗还多打 27 个币的 `/modes`。现在 `isGmgnWalletModalNode`（`[data-testid="page-modal-wallet-content"]`，行级兜底 `recent-pnl-watch-star`）在 `computeBadgeMountForbidden` 与 `collectOpenDialogRoots` 最先判断：整窗不当扫描根、不画、不打 `/modes`。复测 0 枚、0 次请求，代币名完整；搜索弹层、K 线顶栏照常
   - **弹层挂载兜底**：`placeOverlayBadgeOnAddress` 先找到短地址再改徽章；三种挂法都失败时 `feeOverlayPos="inline"`，清掉绝对定位、接在行尾，`searchBadgeNeedsRemount` 认作已挂好（不反复拆挂）。以后遇到没适配的弹窗，最坏是徽章被行裁掉，不会再盖住宿主内容
