@@ -666,6 +666,7 @@ python tools/ctl.py watchdog-run
 | 7777 无图标 | 未重载 0.2.x 插件 | 确认 manifest version |
 | K 线侧栏下滑徽章几十秒不更新 | settled 后 light 续扫不扫战壕；短地址未爬卡；滚动热路径过重 | 升到 **0.7.9+**；扩展重载 + 硬刷页 |
 | 钱包追踪 / 收藏栏误挂徽章 | 禁区识别不全 | **0.7.7+** 禁钱包追踪+收藏；主战壕/搜索/K 线侧栏应仍有徽章 |
+| 点钱包地址弹出的详情窗里，徽章盖住代币名 / 代币名消失 | 弹窗是 `role=dialog`，被当成搜索弹层；行里没有短地址和 L 列，徽章成了没坐标的 absolute，落在行最左侧 | 升到 **0.9.23+**：钱包详情弹窗（`page-modal-wallet-content`）整窗不扫、不画、不打 `/modes` |
 | 点收藏卡死 / SOL 战壕网页无响应 | 收藏探测读大节点 `textContent`；混选含 BSC 时把 SOL 列当税币页 | 升到 **0.8.202+**；重载插件并硬刷页 |
 | Genius K 线顶栏 `🪙BNB \| 🎁→BNB`（页上是币安人生/BNCB） | 顶栏无 quotes 图时 `\|\| "BNB"` 填空 | 升到 **0.8.202+**；认 `IconBianrensheng`，Genius 禁止默认 BNB |
 | Genius 新创建 `🪙→BNB` / 悬浮只有买卖税 | 链上 native quote 写成 BNB，插件丢掉底池；tooltip 不渲染分配段 | 升到 **0.8.204+**；原生报价画 BNCB，悬浮列出 🎁/👨‍🍳/🔥/平台 |
@@ -1139,6 +1140,7 @@ python tools/ctl.py watchdog-run
  - `0.8.250`：`fee-core.js` 共享纯逻辑（平台注册表 + 单位换算/纯金库/篮子/尾号规则/复用状态机），`tests/` 17 项样本+结构守护，打包前必跑；平台只在 page-hook 判定，content 以 `entry.platform` 为准；金库屏蔽「纯金库不屏蔽」选项（`keepPureTaxVault`）；Long.xyz 预留（GMGN 带 `tax_allocation` 才画，点击 app.long.xyz）；厨师/慈善/回流箭头与底池同名（`💛→MRNAB`→`💛→MRNA`）；bootstrap 发金库 prefs 不再丢 `hideGenius`
  - `0.8.251`：资金接收白名单同时认 `marketing_recipients` / Dev / founder。host-fee 与 `/modes` 的 hide-addrs 不再绕过白名单；`hideAddrSet` 在有完整税字段时按当前名单重判，名单变化清空集合。尾号与金库不豁免
  - `0.8.252`：资金接收白名单每条地址可写备注（`allow[].note`，最多 32 字）。备注只给自己看，不参与匹配；只改备注不推页面、不清 `hideAddrSet`
+ - `0.9.23`：GMGN 钱包详情弹窗禁徽章（`isGmgnWalletModalNode`：`[data-testid="page-modal-wallet-content"]`，行级兜底 `recent-pnl-watch-star`；`computeBadgeMountForbidden` 与 `collectOpenDialogRoots` 最先判断）。搜索弹层挂载兜底：先找到短地址再动徽章，全部失败时 `feeOverlayPos="inline"` 走普通排版。搜索框徽章位置可选 L（默认）/ MC / V 上方（`flapFeeInfo.searchBadgePos.v1`，`placeGmgnOverlayBadgeAboveHead`，选的列没有时退回 L）
  - `0.9.21`：开屏蔽后 GMGN 快捷键空格暂停被打断。GMGN 列 store 严格校验 patch（removals / updates / observations / order 只能引用宿主 map，additions 不能重复，order 必须是完整排列），不过就 `requestFull`，full 重建无视暂停。`filterNcColumnV2InPlace` 每帧走 `ncV2SanitizePatchForHost`，按上一帧 `ncV2.hostIds` 重写整帧；旧逻辑透传 Worker 对被藏卡的 removals，被藏卡一离开就触发 full。`HOOK_VER` / `PAGE_HOOK_VER` 289
  - `0.9.20`：新创建重复代号排序改成固定元组（秒级 `created`，缺则首见时间 → 本页登记顺序 `seq` → 地址），不再用视口 top；每轮先登记列里靠下的卡。page-hook 全量帧（`index`）补发代号 + 创建时间（`queueCardMarkSymbolCreated`，不做 Dev 核对），fiber 路径从卡片往下找 `props.createdTimestamp`（`scrapeGmgnCardSymbolCreated`，v2 祖先 `props.data` 只剩 11 个字段）。`HOOK_VER` / `PAGE_HOOK_VER` 288
  - `0.9.19`：展示名一律按代币实际字符显示，最多 6 字，保留大小写（`KSTRB` 不再剥成 `KSTR`，`xTENCENT` → `xTENCE`，`XAUt0` 不再剥版本号）。只去空格 / 标点；`WBNB→BNB`，原生 / 稳定币报价（BNB/USDT/USD1/BTCB/ETH…）统一大写；保留旧缓存残名 `FXIO→FXION`，去掉 `NVDAON→NVDA`。比较两个符号改用 `Core.sameSymbol` / `symbolKey`（不分大小写），`basketSymbolMatchesDom` 仍认旧缓存剥过 B 的名；GMGN `/quotes/*.png` 文件名没有大小写，走 `compactStemSymbol` 大写。服务端 `compact_display_symbol` / `resolve_token_symbol` 同规则（不再 `.upper()`）。自定义颜色规则键大写匹配，旧规则（存的是剥过 B / 版本号的名）仍能命中。旧缓存（KV / SQLite / 本地 30 天）里已大写的名要等重查后才显示大小写。`CORE_VER` 13
@@ -1198,7 +1200,7 @@ python tools/ctl.py watchdog-run
  - `0.8.255`：搜索弹层屏蔽。厨师行用搜索回包 `recv_addrs` 对白名单；没有地址时按 👨‍🍳 百分比先藏，命中白名单后再显示。🎁 只走金库开关。`hideAddrSet` 仍要求有收款地址
  - `0.8.254`：完整包剪切板。钱包地址 / 定链失败不再抢其它输入框焦点；同一段 GMGN 定链最多 3 次（2s / 20s），之后停住。确认钱包仍不打开 K 线
  - `0.8.253`：悬浮窗买卖税对齐 GMGN 合计税率（`total_buy_tax`，含池子费；宿主更高则保留）。战壕纤维、搜索和 K 线同一套。尾号 4444 只画底池（`🖐️`，不打 `/modes`）。brew 只用 GMGN 宿主数据，有 `s_tal` 再画分配，不打 `/modes`；无分配的后续包不盖已画出的分红。K 线先认 launchpad，裸 6666 未确认前不打 `/modes`，认出 brew 后丢掉 Genius 缓存。`CORE_VER` 4，`HOOK_VER` / `PAGE_HOOK_VER` 209
-- 插件当前版本：见 `extension/manifest.json`（**0.9.22**，公开无剪切板）
+- 插件当前版本：见 `extension/manifest.json`（**0.9.23**，公开无剪切板）
 - page-hook：`HOOK_VER` **290**；fee-core `CORE_VER` **14**（公开无 writeText 钩；完整包另注 `page-hook-clip.js`）；`content.js` / `tax-recv-bootstrap.js` 的 `PAGE_HOOK_VER` 必须相同（`tools/pack_extension.py` 会校验）
 - 底池与分红着色：`flapFeeInfo.symbolStyle.v1` = `{ enabled, syncBorder, rules:[{id,match,label,color,enabled}] }`（最多 24；match 对展示名，label 可选如纳指；左右半边文字上色；`syncBorder` 默认关，开则边框跟代币色、底色仍跟 💎/👨‍🍳；同 ticker 分红复用底池规则；**BNB/ETH/USD* 底池且分红是别的代币时整枚跟分红色，分红未设色则回退底池色**。读时合并旧 `poolColor.v1` / `divColor.v1`）
 - 定链缓存：`flapFeeInfo.clipJump.chainCache.v2` = `{ [ca]: { chain, kind:"token", at } }`（仅完整包；只存已确认代币）
@@ -1212,6 +1214,7 @@ python tools/ctl.py watchdog-run
 - 金库屏蔽：`flapFeeInfo.vaultHide.v1` = `{ enabled, hideTaxVault, hideStockVault, hideGenius, keepPureTaxVault, hideVaultToWallet }`（`hideVaultToWallet` 默认 false：徽章是 🎁 且 GMGN `s_tal.vault_factory` 是分配税收金库 / Split Vault（税直接转给钱包）时屏蔽，独立于 hideTaxVault）（`keepPureTaxVault` 默认 false；勾选后税收 **100% 进金库**（🎁→X，分红/销毁/回流/慈善全 0）的税收金库不屏蔽，🎁50%🔥50%、🎁96%💎4% 仍屏蔽；只作用于税收金库，不影响币股/Genius。page-hook `gmgnTalIsPureVault` / `debotExtraIsPureVault` / `hostFeeEntryIsPureVault`，content `keepPureTaxVault` 兜底 DOM）
 - 弹窗过滤界面：`flapFeeInfo.filterUi.v1` = `{ set, master, chef }`（「按税收去向屏蔽」总开关与 👨‍🍳 那一项；页面不读，页面只看由它推导出的 `taxRecvHide.v1.enabled` / `vaultHide.v1.enabled`）
 - 搜索框也屏蔽：`flapFeeInfo.searchHide.v1` = `{ enabled:false }`（默认关；开启后把已启用的资金接收/金库规则套到搜索弹层。厨师行优先用搜索回包的收款地址对白名单；没有地址时按 👨‍🍳 百分比藏行，地址命中白名单后再显示。🎁 只走金库开关）
+- 搜索框徽章位置：`flapFeeInfo.searchBadgePos.v1` = `"l"`（默认，L 上方）| `"mc"` | `"v"`（MC / V 上方，徽章压成 16px 高）。只作用于 GMGN 搜索弹层；这一行没有选的列时退回 L，再退回短地址行。改设置后已画的徽章原地重排
 - K 线创建跳转：`flapFeeInfo.chartJump.v1` = `{ enabled:true, interval:"follow" }`（默认开。`interval` 为 `follow` 或 `15S|30S|1|5|60|240|1D`。旧的 1 秒/3 秒/12 小时等读出来当跟随当前。content 写到 `data-flap-chart-jump`。只影响 GMGN 图表按钮，不刷新战壕）
 - Dev 发币次数标记：`flapFeeInfo.devCountMark.v1` = `{ enabled, rules:[{id,op,min,color,enabled}] }`（`op` 为 `lt|lte|eq|gte|gt`，缺省按 `gte`；最多 12 条；默认关。GMGN 在 inner=1 且已开盘时按创作者核对 `dev_created_tokens`；Debot 仍用 `created_count`）
 - 推特备注描边：`flapFeeInfo.twHandleMark.v1` = `{ enabled, rules:[{id,handle,note,color,enabled}] }`（最多 24 条 handle，备注如「何一」；默认关）

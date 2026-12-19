@@ -171,6 +171,10 @@
       pref_chainRh_title: "Robinhood 链徽章",
       pref_chainRh_desc: "GMGN / Debot 的 pons v2",
       posSection: "徽章位置",
+      searchBadgePosLabel: "GMGN 搜索框徽章",
+      searchBadgePosL: "L 上方（默认）",
+      searchBadgePosMc: "MC 上方",
+      searchBadgePosV: "V 上方",
       offsetHintHtml:
         "<strong>默认</strong>：贴合税率（Tax）旁，无需配置。<br />" +
         "<strong>卡片坐标 / 拖拽</strong>：GMGN 首页战壕与 <strong>K 线页左侧战壕列表</strong>共用同一套坐标；Debot/Gungnir /meme 另存。" +
@@ -401,6 +405,10 @@
       btnAllOn: "Enable all",
       btnAllOff: "Disable all",
       posSection: "Badge position",
+      searchBadgePosLabel: "GMGN search badge",
+      searchBadgePosL: "Above L (default)",
+      searchBadgePosMc: "Above MC",
+      searchBadgePosV: "Above V",
       offsetHintHtml:
         "<strong>Default</strong>: beside Tax chip, no setup.<br />" +
         "<strong>Card coords / drag</strong>: GMGN home trenches and <strong>K-line side trench list</strong> share one offset; Debot/Gungnir /meme stored separately. " +
@@ -3391,4 +3399,31 @@
       updateStatus();
     }
   );
+
+  // GMGN 搜索框徽章位置：L / MC / V 上方（默认 L）。content 监听同一 key 即时重排。
+  const SEARCH_BADGE_POS_KEY = "flapFeeInfo.searchBadgePos.v1";
+  const searchBadgePosSelect = document.getElementById("searchBadgePos");
+  const normalizeSearchBadgePos = (raw) => (raw === "mc" || raw === "v" ? raw : "l");
+  if (searchBadgePosSelect) {
+    try {
+      chrome.storage.local.get([SEARCH_BADGE_POS_KEY], (items) => {
+        if (chrome.runtime.lastError) return;
+        searchBadgePosSelect.value = normalizeSearchBadgePos(items?.[SEARCH_BADGE_POS_KEY]);
+      });
+    } catch {
+      // ignore
+    }
+    searchBadgePosSelect.addEventListener("change", () => {
+      const value = normalizeSearchBadgePos(searchBadgePosSelect.value);
+      searchBadgePosSelect.value = value;
+      try {
+        chrome.storage.local.set({ [SEARCH_BADGE_POS_KEY]: value }, () => {
+          // 读一次 lastError，避免控制台报 Unchecked runtime.lastError。
+          void chrome.runtime.lastError;
+        });
+      } catch {
+        // ignore
+      }
+    });
+  }
 })();

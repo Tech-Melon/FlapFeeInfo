@@ -376,6 +376,15 @@
   /** 金库屏蔽：税收金库 🎁 vs 币股金库 📈 */
   const VAULT_HIDE_KEY = "flapFeeInfo.vaultHide.v1";
   const SEARCH_HIDE_KEY = "flapFeeInfo.searchHide.v1";
+  /** GMGN 搜索框徽章位置："l"（默认）| "mc" | "v"，放在该列标签上方。 */
+  const SEARCH_BADGE_POS_KEY = "flapFeeInfo.searchBadgePos.v1";
+  /** 列标签 → 挂载参数。MC / V 行顶只有约 17px，徽章压成 16px（style.css mc-head / v-head）。 */
+  const GMGN_SEARCH_BADGE_HEADS = {
+    l: { label: "L", pos: "l-head", minH: 18, gap: 2 },
+    mc: { label: "MC", pos: "mc-head", minH: 14, gap: 1 },
+    v: { label: "V", pos: "v-head", minH: 14, gap: 1 }
+  };
+  let searchBadgePos = "l";
   const CHART_JUMP_KEY = "flapFeeInfo.chartJump.v1";
   const DEV_COUNT_MARK_KEY = "flapFeeInfo.devCountMark.v1";
   const TW_HANDLE_MARK_KEY = "flapFeeInfo.twHandleMark.v1";
@@ -513,6 +522,13 @@
     '[data-sentry-source-file="PositionView.tsx"]',
     '[data-sentry-source-file="XSniperView.tsx"]'
   ].join(",");
+  /**
+   * js-mcp 2026-12：钱包详情弹窗（点任意钱包地址弹出的 pi-modal，role=dialog）。
+   * 「最近盈亏 / 持有代币」行是 /bsc/token/ 链接，没有短地址也没有 L 列；按搜索弹层挂会变成
+   * 无坐标的 absolute，叠在星标 / 头像 / 代币名上。整窗禁徽章：不当扫描根、不画、不打 /modes。
+   */
+  const GMGN_WALLET_MODAL_SEL = '[data-testid="page-modal-wallet-content"]';
+  const GMGN_WALLET_MODAL_ROW_SEL = '[data-testid="recent-pnl-watch-star"]';
   // js-mcp: Tax 分红图 = TaxDividendTokenIcon；底池图 = Tax 外 /static/quotes（LaunchpadImageIcon）。
   // wrap 必须是整卡 Tax 容器。单个 TaxDividendTokenIcon 不能当 wrap（querySelector 只包第一张图）。
   // /static/lpp/ 是 Flap/Four 发射台 logo，不是 LP。目录：/static/config/quotes.json
@@ -6894,8 +6910,29 @@
     return false;
   }
 
+  /** 钱包详情弹窗（整窗或窗里的行）。只用 closest / 一次 querySelector，不读几何。 */
+  function isGmgnWalletModalNode(node) {
+    if (!(node instanceof HTMLElement) || !isGmgnHost()) return false;
+    try {
+      if (node.closest(GMGN_WALLET_MODAL_SEL)) return true;
+      // 弹窗根节点本身（role=dialog）在 wallet-content 外层。
+      if (node.matches('[role="dialog"]') && node.querySelector(GMGN_WALLET_MODAL_SEL)) {
+        return true;
+      }
+      // 兜底：GMGN 改掉外层 testid 时，弹窗里的盈亏 / 持仓行仍带 recent-pnl-*。
+      // 只认行级（代币链接本身），不拿它挡整个 dialog 根，免得搜索弹层以后混进同款行时整窗不扫。
+      const row = node.closest('[href*="/token/"]');
+      if (row && row.closest('[role="dialog"]') && row.querySelector(GMGN_WALLET_MODAL_ROW_SEL)) {
+        return true;
+      }
+    } catch (_e) {
+      return false;
+    }
+    return false;
+  }
+
   /**
-   * 统一门禁：禁止挂徽章的场景（钱包追踪 / 收藏 / 顶 ticker）。
+   * 统一门禁：禁止挂徽章的场景（钱包追踪 / 收藏 / 顶 ticker / 钱包详情弹窗）。
    * 所有 render/paint/overlay/viewport-quick 入口必须调用。
    */
   function computeBadgeMountForbidden(node) {
@@ -6904,6 +6941,7 @@
       // The Debot detector contains legacy card-size fallbacks and must never
       // classify GMGN anchors, Tax chips, or badge elements.
       if (isDebotHost() && isDebotSideRailCard(node)) return true;
+      if (isGmgnWalletModalNode(node)) return true;
       if (isGmgnSideDockPanel(node)) return true;
       if (isGmgnWalletTrackPanel(node)) return true;
       if (isGmgnFavoritesPanel(node)) return true;
@@ -13329,6 +13367,8 @@
       if (isExplicitlyHiddenOverlay(el)) return;
       // Wallet tracking and favorites are hard scan boundaries, even when the
       // host renders them as dialog-like panels.
+      // 钱包详情弹窗：不当扫描根（不逐行爬卡、不排 /modes）。放最前，比下面的几何探测便宜。
+      if (isGmgnWalletModalNode(el)) return;
       if (isGmgnSideDockPanel(el) || isGmgnWalletTrackPanel(el) || isGmgnFavoritesPanel(el)) return;
       if (roots.includes(el)) return;
       const r = el.getBoundingClientRect();
@@ -13748,8 +13788,12 @@
     if (icon.dataset.feePosMode === "absolute") return true;
     const want = isDebotHost() ? "title" : "address";
     const havePos = icon.dataset.feeOverlayPos || "";
+    // GMGN 未适配弹窗的行尾兜底：已是行的直接子节点就不再重挂。
+    if (!isDebotHost() && havePos === "inline") return icon.parentElement !== card;
     // GMGN：L 上方（默认）或短地址行（找不到 L 行时的退路）都算挂对了。
-    if (havePos !== want && !(want === "address" && havePos === "l-head")) return true;
+    // 选的列这一行没有时会退回 L，所以三种 head 都算挂对（设置改了由 replaceGmgnSearchBadges 重排）。
+    const headPos = want === "address" && /^(?:l|mc|v)-head$/.test(havePos);
+    if (havePos !== want && !headPos) return true;
     // GMGN：徽章必须是整行的直接子节点（挂在行内名称块里会压住短地址）。
     if (
       want === "address" &&
@@ -13794,18 +13838,8 @@
   /** Pin the badge on the short-address row, as a child of the card so the name column cannot clip it. */
   function placeOverlayBadgeOnAddress(card, icon, overlayPos) {
     if (!(card instanceof HTMLElement) || !(icon instanceof HTMLElement)) return false;
-    clearAbsoluteBadgeStyles(icon);
-    delete icon.dataset.feeOx;
-    delete icon.dataset.feeOy;
-    icon.dataset.feePosMode = "default";
-    icon.dataset.feeOverlayPos = overlayPos;
-    if (overlayPos === "address") {
-      // 一行只留一枚（行内名称块里可能还残留旧挂载）。
-      card.querySelectorAll(`[${ICON_DATA}="1"]`).forEach((n) => {
-        if (n !== icon) n.remove();
-      });
-    }
-    if (icon.parentElement !== card) card.appendChild(icon);
+    // 先找短地址再动徽章：找不到时不能留下 overlay-pos（CSS 会给 absolute 却没有坐标，
+    // 徽章落在行最左侧盖住代币名，js-mcp 2026-12 钱包详情弹窗）。
     let short = null;
     const leaves = card.querySelectorAll("span, a, div, p");
     const leafMax = Math.min(leaves.length, 80);
@@ -13821,6 +13855,18 @@
       }
     }
     if (!(short instanceof HTMLElement)) return false;
+    clearAbsoluteBadgeStyles(icon);
+    delete icon.dataset.feeOx;
+    delete icon.dataset.feeOy;
+    icon.dataset.feePosMode = "default";
+    icon.dataset.feeOverlayPos = overlayPos;
+    if (overlayPos === "address") {
+      // 一行只留一枚（行内名称块里可能还残留旧挂载）。
+      card.querySelectorAll(`[${ICON_DATA}="1"]`).forEach((n) => {
+        if (n !== icon) n.remove();
+      });
+    }
+    if (icon.parentElement !== card) card.appendChild(icon);
     try {
       if (window.getComputedStyle(card).position === "static") card.style.position = "relative";
     } catch (_pos) {
@@ -13933,38 +13979,58 @@
     }
   }
 
+
+  /** 搜索框徽章位置设置：只认 "mc" / "v"，其余一律 "l"（默认，0.9.17 起的 L 上方）。 */
+  function normalizeSearchBadgePos(raw) {
+    return raw === "mc" || raw === "v" ? raw : "l";
+  }
+
   /**
-   * GMGN 搜索行：徽章放在 L（流动性）行上方，与「L」左对齐（每行同一列）。
-   * 0.9.17 起替代 0.9.16 的 MC 上方。徽章是整行的直接子节点、按行坐标绝对定位，
-   * 不进 L 格的 flex 流；长徽章超出行右边时整体左移，不会被行裁掉。
-   * 徽章保持正常 18px 高（不像 MC 上方那样压成 16px）。
-   * 找不到 L 行（例如以后改版）时返回 false，退回短地址行。
+   * 搜索行某列的标签叶子（「MC」「V」「L」）：只认整行直接子列里的第一个文字叶子，
+   * 跳过第一列（头像 + 名称 + 短地址），免得代币名 / 头像占位字恰好叫 L、V、MC。
    */
-  function placeGmgnOverlayBadgeAboveL(card, icon) {
-    if (!(card instanceof HTMLElement) || !(icon instanceof HTMLElement)) return false;
-    let lLeaf = null;
-    const spans = card.querySelectorAll("span, div, p");
-    const max = Math.min(spans.length, 160);
-    for (let i = 0; i < max; i += 1) {
-      const el = spans[i];
-      if (el === icon || icon.contains(el) || el.childElementCount !== 0) continue;
-      if ((el.textContent || "").trim() === "L") {
-        lLeaf = el;
+  function findGmgnOverlayColumnHead(card, icon, label) {
+    let first = true;
+    const cols = card.children;
+    for (let c = 0; c < cols.length; c += 1) {
+      const col = cols[c];
+      if (!(col instanceof HTMLElement) || col === icon || col.dataset?.[ICON_MARK] === "1") continue;
+      if (first) {
+        first = false;
+        continue;
+      }
+      const leaves = col.querySelectorAll("span, div, p");
+      const max = Math.min(leaves.length, 24);
+      for (let i = 0; i < max; i += 1) {
+        const el = leaves[i];
+        if (el.childElementCount !== 0) continue;
+        const text = (el.textContent || "").trim();
+        if (!text) continue;
+        if (text === label) return el;
         break;
       }
     }
-    if (!(lLeaf instanceof HTMLElement)) return false;
-    let col = lLeaf;
-    while (col && col.parentElement !== card) col = col.parentElement;
-    if (!(col instanceof HTMLElement)) return false;
+    return null;
+  }
+
+  /**
+   * GMGN 搜索行：徽章放在某列标签（默认 L，可选 MC / V）上方，与标签左对齐（每行同一列）。
+   * 徽章是整行的直接子节点、按行坐标绝对定位，不进格子的 flex 流；长徽章超出行右边时整体左移。
+   * 找不到该列时返回 false，由调用方退回 L / 短地址行。
+   */
+  function placeGmgnOverlayBadgeAboveHead(card, icon, which) {
+    if (!(card instanceof HTMLElement) || !(icon instanceof HTMLElement)) return false;
+    const head = GMGN_SEARCH_BADGE_HEADS[which] || GMGN_SEARCH_BADGE_HEADS.l;
+    const leaf = findGmgnOverlayColumnHead(card, icon, head.label);
+    if (!(leaf instanceof HTMLElement)) return false;
     const cardRect = card.getBoundingClientRect();
-    const leafRect = lLeaf.getBoundingClientRect();
+    const leafRect = leaf.getBoundingClientRect();
     if (cardRect.width < 2 || leafRect.width < 1 || leafRect.height < 2) return false;
     clearAbsoluteBadgeStyles(icon);
     delete icon.dataset.feeOx;
     delete icon.dataset.feeOy;
     icon.dataset.feePosMode = "default";
-    icon.dataset.feeOverlayPos = "l-head";
+    icon.dataset.feeOverlayPos = head.pos;
     card.querySelectorAll(`[${ICON_DATA}="1"]`).forEach((n) => {
       if (n !== icon) n.remove();
     });
@@ -13974,21 +14040,35 @@
     } catch (_pos) {
       card.style.position = "relative";
     }
-    const iconH = Math.max(icon.offsetHeight || 0, 18);
+    const iconH = Math.max(icon.offsetHeight || 0, head.minH);
     const width = icon.offsetWidth || 0;
-    // 按「L」文字本身的左边 / 顶边算（父节点可能是整格，含按钮，不能拿来算高度）。
+    // 按标签文字本身的左边 / 顶边算（父节点可能是整格，含按钮，不能拿来算高度）。
     let left = Math.round(leafRect.left - cardRect.left);
     const maxLeft = Math.max(4, Math.round(cardRect.width - width - 6));
     if (left > maxLeft) left = maxLeft;
-    const top = Math.max(0, Math.round(leafRect.top - cardRect.top - iconH - 2));
+    const top = Math.max(0, Math.round(leafRect.top - cardRect.top - iconH - head.gap));
     icon.style.left = `${left}px`;
     icon.style.top = `${top}px`;
     icon.style.zIndex = "5";
     return true;
   }
 
+  /** 设置改了：把已画出的搜索行徽章按新位置原地重排（不重建、不请求）。 */
+  function replaceGmgnSearchBadges() {
+    if (!isGmgnHost()) return;
+    document
+      .querySelectorAll(`[data-flap-mount="gmgn-overlay-address"] > [${ICON_DATA}="1"]`)
+      .forEach((icon) => {
+        const card = icon.parentElement;
+        if (card instanceof HTMLElement && icon instanceof HTMLElement) {
+          placeGmgnOverlayAddressBadge(card, icon);
+        }
+      });
+  }
+
   function placeGmgnOverlayAddressBadge(card, icon) {
-    if (placeGmgnOverlayBadgeAboveL(card, icon)) return;
+    if (searchBadgePos !== "l" && placeGmgnOverlayBadgeAboveHead(card, icon, searchBadgePos)) return;
+    if (placeGmgnOverlayBadgeAboveHead(card, icon, "l")) return;
     if (placeOverlayBadgeOnAddress(card, icon, "address")) return;
     const liquidity = findGmgnOverlayLiquidityHeadMount(card);
     if (liquidity instanceof HTMLElement && liquidity !== card) {
@@ -14000,7 +14080,12 @@
       liquidity.insertAdjacentElement("afterbegin", icon);
       return;
     }
-    card.appendChild(icon);
+    // 没适配过的弹窗：普通排版接在行尾（可能被行裁掉，但不会盖住宿主内容）。
+    // feeOverlayPos=inline 让 searchBadgeNeedsRemount 认作已挂好，避免每轮拆挂。
+    clearAbsoluteBadgeStyles(icon);
+    icon.dataset.feePosMode = "default";
+    icon.dataset.feeOverlayPos = "inline";
+    if (icon.parentElement !== card) card.appendChild(icon);
   }
 
   /** GMGN search overlay: mount above the L/H columns without changing row width. */
@@ -18904,13 +18989,14 @@
     if (!isExtensionContextValid() || !chrome.storage?.local) return;
     try {
       chrome.storage.local.get(
-        [TAX_RECV_HIDE_KEY, SUFFIX_HIDE_KEY, VAULT_HIDE_KEY, SEARCH_HIDE_KEY, CHART_JUMP_KEY, LICENSE_KEY, DEVICE_ID_KEY, DEV_COUNT_MARK_KEY, TW_HANDLE_MARK_KEY, SYMBOL_DUP_MARK_KEY],
+        [TAX_RECV_HIDE_KEY, SUFFIX_HIDE_KEY, VAULT_HIDE_KEY, SEARCH_HIDE_KEY, SEARCH_BADGE_POS_KEY, CHART_JUMP_KEY, LICENSE_KEY, DEVICE_ID_KEY, DEV_COUNT_MARK_KEY, TW_HANDLE_MARK_KEY, SYMBOL_DUP_MARK_KEY],
         (items) => {
         if (!isExtensionContextValid() || chrome.runtime.lastError) return;
         taxRecvHidePrefs = normalizeTaxRecvHidePrefs(items?.[TAX_RECV_HIDE_KEY]);
         suffixHidePrefs = normalizeSuffixHidePrefs(items?.[SUFFIX_HIDE_KEY]);
         vaultHidePrefs = normalizeVaultHidePrefs(items?.[VAULT_HIDE_KEY]);
         searchHidePrefs = normalizeSearchHidePrefs(items?.[SEARCH_HIDE_KEY]);
+        searchBadgePos = normalizeSearchBadgePos(items?.[SEARCH_BADGE_POS_KEY]);
         chartJumpPrefs = normalizeChartJumpPrefs(items?.[CHART_JUMP_KEY]);
         pushChartJumpPrefsToPage();
         devCountMarkPrefs = normalizeDevCountMarkPrefs(items?.[DEV_COUNT_MARK_KEY]);
@@ -21556,6 +21642,10 @@
         if (changes[SEARCH_HIDE_KEY]) {
           searchHidePrefs = normalizeSearchHidePrefs(changes[SEARCH_HIDE_KEY].newValue);
           scheduleSearchOverlayHideApply(0);
+        }
+        if (changes[SEARCH_BADGE_POS_KEY]) {
+          searchBadgePos = normalizeSearchBadgePos(changes[SEARCH_BADGE_POS_KEY].newValue);
+          replaceGmgnSearchBadges();
         }
         if (changes[CHART_JUMP_KEY]) {
           chartJumpPrefs = normalizeChartJumpPrefs(changes[CHART_JUMP_KEY].newValue);

@@ -134,6 +134,8 @@
 /* Search rows: above the L line (l-head, default) or on the short-address line (fallback).
    left/top come from the card, not the clipped name stack. Normal 18px chip, no padding squeeze. */
 .gmgn-fee-mode-icon--gmgn[data-fee-overlay-pos="l-head"],
+.gmgn-fee-mode-icon--gmgn[data-fee-overlay-pos="mc-head"],
+.gmgn-fee-mode-icon--gmgn[data-fee-overlay-pos="v-head"],
 .gmgn-fee-mode-icon--gmgn[data-fee-overlay-pos="address"],
 .gmgn-fee-mode-icon--debot[data-fee-overlay-pos="title"] {
   position: absolute !important;
@@ -142,6 +144,14 @@
   max-width: none !important;
   pointer-events: auto;
   flex: 0 0 auto !important;
+}
+
+/* 选了 MC / V 上方：标签行顶只有约 17px，压成 16px 高（高度仍 auto，Apple 表情不被裁）。 */
+.gmgn-fee-mode-icon--gmgn[data-fee-overlay-pos="mc-head"],
+.gmgn-fee-mode-icon--gmgn[data-fee-overlay-pos="v-head"] {
+  min-height: 16px !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
 }
 
 .gmgn-fee-mode-icon--gmgn[data-fee-mount-side="tax-after"] {
