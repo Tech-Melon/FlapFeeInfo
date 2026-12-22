@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 290;
+  const HOOK_VER = 291;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -833,17 +833,11 @@
    */
   function gmgnRawTal(item) {
     if (!item || typeof item !== "object") return null;
-    if (item.s_tal && typeof item.s_tal === "object") return item.s_tal;
-    if (item.tax_allocation && typeof item.tax_allocation === "object") {
-      return item.tax_allocation;
-    }
+    // 2026-12-22 起战壕只给 tax_allocation_v2（s_txa），Core 按版本挑并转成 v1 形状。
+    const own = Core.gmgnPickTal(item);
+    if (own) return own;
     const f = item.f;
-    if (f && typeof f === "object") {
-      if (f.s_tal && typeof f.s_tal === "object") return f.s_tal;
-      if (f.tax_allocation && typeof f.tax_allocation === "object") {
-        return f.tax_allocation;
-      }
-    }
+    if (f && typeof f === "object") return Core.gmgnPickTal(f);
     return null;
   }
 
@@ -2085,7 +2079,7 @@
   function hostFeeItemIsDebotRow(item) {
     if (!item || typeof item !== "object") return false;
     // GMGN 搜索币带 s_tal，必须留在 GMGN 路径。
-    if (item.s_tal || item.tax_allocation || item.taxAllocation) return false;
+    if (Core.gmgnHasTal(item)) return false;
     const meta = item.meta && typeof item.meta === "object" ? item.meta : null;
     const extra = (meta && meta.launchpad_extra) || item.launchpad_extra;
     if (!extra || typeof extra !== "object") return false;
@@ -5421,7 +5415,7 @@
       ) {
         const lp = json?.data?.launchpad;
         const sec = json?.data?.security || json?.data?.token?.security;
-        const tal = sec?.tax_allocation || sec?.s_tal || json?.data?.tax_allocation;
+        const tal = Core.gmgnPickTal(sec) || Core.gmgnPickTal(json?.data);
         const ca = String(
           json?.data?.address || sec?.address || lp?.address || ""
         ).toLowerCase();
@@ -5524,6 +5518,7 @@
     if (c0 !== 123 && c0 !== 91) return false;
     return (
       text.indexOf("s_tal") !== -1 ||
+      text.indexOf("s_txa") !== -1 ||
       text.indexOf("tax_allocation") !== -1 ||
       text.indexOf("launchpad_extra") !== -1 ||
       text.indexOf("trenches_delta") !== -1 ||
@@ -5543,7 +5538,7 @@
     if (data == null) return false;
     if (typeof data === "string") return textMightBeHostFeeFeed(data);
     if (typeof data !== "object") return false;
-    if (data.s_tal || data.tax_allocation || data.launchpad_extra) return true;
+    if (data.launchpad_extra || Core.gmgnHasTal(data)) return true;
     const pn = data.pluginName || (data.payload && data.payload.pluginName);
     if (pn && /pumpRank|trench|meme/i.test(String(pn))) return true;
     const ch = data.channel || (data.data && data.data.channel);
@@ -5799,8 +5794,8 @@
     for (let i = 0; i < bags.length; i += 1) {
       const bag = bags[i];
       if (!bag || typeof bag !== "object") continue;
-      const tal = bag.tax_allocation || bag.taxAllocation || bag.s_tal;
-      if (tal && typeof tal === "object") return tal;
+      const tal = Core.gmgnPickTal(bag);
+      if (tal) return tal;
     }
     return null;
   }
@@ -5818,7 +5813,7 @@
         for (let j = 0; j < bags.length; j += 1) {
           const d = bags[j];
           if (!d || typeof d !== "object") continue;
-          if (!(d.tax_allocation || d.s_tal || d.taxAllocation)) continue;
+          if (!Core.gmgnHasTal(d)) continue;
           const a = gmgnAddr(d);
           if (want && a !== want) continue;
           return d;
@@ -5905,8 +5900,8 @@
   function scrapeGmgnTaxAllocationFromFiber(root, wantAddr) {
     const row = scrapeGmgnTokenRowFromFiber(root, wantAddr);
     if (row) {
-      const tal = row.tax_allocation || row.taxAllocation || row.s_tal;
-      if (tal && typeof tal === "object") return tal;
+      const tal = Core.gmgnPickTal(row);
+      if (tal) return tal;
     }
     if (wantAddr) return null;
     let f = reactFiberOf(root);
@@ -6104,8 +6099,7 @@
     const rowAddr = gmgnAddr(row);
     if (rhHref && (!addr || !rowAddr || rowAddr !== addr)) return;
     const tal =
-      (row && (row.tax_allocation || row.s_tal || row.taxAllocation)) ||
-      scrapeGmgnTaxAllocationFromFiber(card, addr);
+      (row && Core.gmgnPickTal(row)) || scrapeGmgnTaxAllocationFromFiber(card, addr);
     if (!tal) return;
     const pool = row && row.pool && typeof row.pool === "object" ? row.pool : null;
     let launchpad_platform = String(
@@ -7015,8 +7009,8 @@
         const it = root[i];
         if (isGmgnTokenItem(it) || isDebotTokenItem(it)) return true;
         if (it && typeof it === "object") {
-          if (it.s_tal || it.tax_allocation || it.launchpad_extra) return true;
-          if (it.f && (it.f.s_tal || it.f.tax_allocation)) return true;
+          if (it.launchpad_extra || Core.gmgnHasTal(it)) return true;
+          if (it.f && Core.gmgnHasTal(it.f)) return true;
           if (Array.isArray(it.tokens) && it.tokens[0]) {
             const t0 = it.tokens[0];
             if (isGmgnTokenItem(t0) || isDebotTokenItem(t0)) return true;
@@ -7026,13 +7020,13 @@
       return false;
     }
     // 常见壳：{type, data} / {updates:[]} / {new_creation:{tokens}} / trenches columns
-    if (root.s_tal || root.tax_allocation || root.launchpad_extra) return true;
+    if (root.launchpad_extra || Core.gmgnHasTal(root)) return true;
     if (root.new_creation || root.near_completion || root.completed) return true;
     if (root.tokens && Array.isArray(root.tokens)) return true;
     // GMGN WS trenches_delta / trenches_update
     if (Array.isArray(root.updates) && root.updates[0]) {
       const u0 = root.updates[0];
-      if (u0 && typeof u0 === "object" && (u0.a || u0.address || u0.s_tal || u0.tax_allocation)) {
+      if (u0 && typeof u0 === "object" && (u0.a || u0.address || Core.gmgnHasTal(u0))) {
         return true;
       }
     }
@@ -7045,7 +7039,7 @@
         if (Array.isArray(v)) {
           const t0 = v[0];
           if (isGmgnTokenItem(t0) || isDebotTokenItem(t0)) return true;
-          if (t0 && typeof t0 === "object" && (t0.s_tal || t0.tax_allocation) && (t0.a || t0.address)) {
+          if (t0 && typeof t0 === "object" && Core.gmgnHasTal(t0) && (t0.a || t0.address)) {
             return true;
           }
         } else if (Array.isArray(v.tokens)) {
@@ -8835,7 +8829,8 @@
               text.indexOf("trenches_update") !== -1 ||
               text.indexOf("pumpRank") !== -1 ||
               text.indexOf("newCreations") !== -1 ||
-              (text.indexOf("s_tal") !== -1 && text.indexOf("marketing") !== -1));
+              ((text.indexOf("s_tal") !== -1 || text.indexOf("s_txa") !== -1) &&
+                text.indexOf("marketing") !== -1));
           // 这个包装会顶掉 host-fee 的 JSON.parse 钩子，所以宿主数据也要在这里收。
           const wantHost =
             gmgnLiveTransport !== "shared-worker" &&

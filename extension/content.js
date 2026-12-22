@@ -248,6 +248,10 @@
   const SPA_LIST_RETURN_MIN_PER_COL = 2;
   // Soft scan time budget per frame (ms) — hard stop mid-loop.
   const SPA_LIST_RETURN_SLICE_MS = 8;
+  // GMGN 常态单次扫卡时间片（从扫描开始算；js-mcp 2026-12-22：不切时单次 20–36ms）。
+  // 至少看完 GMGN_SCAN_SLICE_MIN_CARDS 张，超时截断后 120ms 续扫，未画的卡排在前面。
+  const GMGN_SCAN_SLICE_MS = 12;
+  const GMGN_SCAN_SLICE_MIN_CARDS = 4;
   // Fast-paint burst: column-round-robin.
   const SPA_LIST_RETURN_FAST_MS = 22;
   const SPA_LIST_RETURN_FAST_CARDS = 28;
@@ -2859,7 +2863,7 @@
         return;
       }
       const json = await res.json();
-      const tal = json?.data?.security?.tax_allocation;
+      const tal = Core.gmgnPickTal(json?.data?.security);
       if (!tal || typeof tal !== "object") {
         boundedMapSet(flapCutFailAt, token, Date.now());
         return;
@@ -4787,7 +4791,7 @@
   /** Long.xyz 只有 GMGN 给了 tax_allocation 才算 RH host-fee 卡；没给就与 bankr/v1 一样不画。 */
   function isLongxyzWithTal(lp, d) {
     if (!d || String(lp || "").toLowerCase().indexOf("longxyz") === -1) return false;
-    const tal = d.s_tal || d.tax_allocation;
+    const tal = Core.gmgnPickTal(d);
     return Boolean(tal && typeof tal === "object" && Object.keys(tal).length > 0);
   }
 
@@ -8328,6 +8332,10 @@
     const itemSelector = GMGN_TOKEN_ITEM_SELECTOR;
     const seen = new Set();
     let discovered = 0;
+    // 先收集（只读 DOM），再统一量几何、最后统一画：读写交错时每张卡都会强制重排
+    // （js-mcp 2026-12-22：一批新卡单次回调最长 48ms）。
+    const collectCap = GMGN_NEW_CARD_LIMIT * 4;
+    const picked = [];
     const tokenItemHasFeeHref = (el) => {
       if (!(el instanceof HTMLElement)) return false;
       try {
@@ -8338,7 +8346,7 @@
       }
     };
     const handleNode = (node) => {
-      if (!(node instanceof HTMLElement) || discovered >= GMGN_NEW_CARD_LIMIT) return;
+      if (!(node instanceof HTMLElement) || picked.length >= collectCap) return;
       const candidates = [];
       if (node.matches(hrefSelector)) candidates.push(node);
       else if (node.matches(itemSelector) && tokenItemHasFeeHref(node)) {
@@ -8353,7 +8361,7 @@
         if (firstHref) candidates.push(firstHref);
       }
       for (const candidate of candidates) {
-        if (discovered >= GMGN_NEW_CARD_LIMIT) break;
+        if (picked.length >= collectCap) break;
         let card = candidate.matches(itemSelector)
           ? candidate
           : candidate.closest?.(itemSelector);
@@ -8371,29 +8379,13 @@
           wipeForbiddenMountBadges(card, true);
           continue;
         }
-        if (!isNearViewport(card, true)) continue;
         const token =
           extractCardTokenFromAttrs(card) ||
           extractCardHrefToken(card) ||
           normalizeToken(candidate.getAttribute("href") || "");
         if (!isFeeTargetToken(token || "", card)) continue;
         seen.add(card);
-        discovered += 1;
-        const prevMark = (card.dataset[CARD_MARK] || "").toLowerCase();
-        if (prevMark && prevMark !== token) {
-          removeAllBadgesForCard(card, prevMark);
-        }
-        card.dataset[CARD_MARK] = token;
-        trySeedHostFeeForCard(card, token);
-        const entry =
-          prevMark && prevMark !== token
-            ? resolveEntry(token)
-            : getEntryForCard(card, token);
-        if (entry && !isHostFeeEntryPending(entry)) {
-          paintListCardFromCacheFast(card, token, entry);
-        } else {
-          paintLoadingBadgeAndQueue(card, token, { deferFlush: true });
-        }
+        picked.push([card, token]);
       }
     };
     for (const record of records) {
@@ -8402,17 +8394,84 @@
       if (record.type === "childList") {
         for (const node of record.addedNodes || []) {
           handleNode(node);
-          if (discovered >= GMGN_NEW_CARD_LIMIT) break;
+          if (picked.length >= collectCap) break;
         }
       } else {
         handleNode(record.target);
       }
-      if (discovered >= GMGN_NEW_CARD_LIMIT) break;
+      if (picked.length >= collectCap) break;
     }
-    if (discovered > 0) {
-      debugInfo("gmgn:new-card", { discovered });
-    }
+    discovered = picked.length;
+    if (discovered > 0) queueGmgnNewCardPaint(picked);
     return discovered;
+  }
+
+  /**
+   * 新卡补画放到「这一帧渲染完之后」：此时 layout 已干净，量几何不再强制同步重排
+   * （MutationObserver 回调里 GMGN 刚改完 DOM，第一次 getBoundingClientRect 最长 20ms）。
+   * 同一帧多次 MO 合并成一次。代价是新卡徽章晚约 1 帧。
+   */
+  const gmgnNewCardPending = new Map();
+  let gmgnNewCardFlushArmed = false;
+  function queueGmgnNewCardPaint(picked) {
+    for (let i = 0; i < picked.length; i += 1) {
+      gmgnNewCardPending.set(picked[i][0], picked[i][1]);
+    }
+    if (gmgnNewCardFlushArmed) return;
+    gmgnNewCardFlushArmed = true;
+    const flush = () => {
+      gmgnNewCardFlushArmed = false;
+      flushGmgnNewCardPaint();
+    };
+    if (!isTabVisible()) {
+      window.setTimeout(flush, 0);
+      return;
+    }
+    window.requestAnimationFrame(() => window.setTimeout(flush, 0));
+  }
+
+  function flushGmgnNewCardPaint() {
+    const list = Array.from(gmgnNewCardPending);
+    gmgnNewCardPending.clear();
+    if (!list.length || !isGmgnHost() || shouldDeferGmgnTrenchResizeWork()) return;
+    // 先只读：量完几何再写。
+    const near = [];
+    for (let i = 0; i < list.length && near.length < GMGN_NEW_CARD_LIMIT; i += 1) {
+      const card = list[i][0];
+      if (card.isConnected && isNearViewport(card, true)) near.push(list[i]);
+    }
+    let painted = 0;
+    for (let i = 0; i < near.length; i += 1) {
+      const [card, token] = near[i];
+      if (!card.isConnected) continue;
+      // 虚拟列表在这 1 帧里可能已复用成别的币：以当前 href 为准。
+      const live = extractCardTokenFromAttrs(card) || extractCardHrefToken(card);
+      if (live && live !== token) continue;
+      painted += 1;
+      const prevMark = (card.dataset[CARD_MARK] || "").toLowerCase();
+      if (prevMark && prevMark !== token) {
+        removeAllBadgesForCard(card, prevMark);
+      }
+      card.dataset[CARD_MARK] = token;
+      trySeedHostFeeForCard(card, token);
+      const entry =
+        prevMark && prevMark !== token
+          ? resolveEntry(token)
+          : getEntryForCard(card, token);
+      if (entry && !isHostFeeEntryPending(entry)) {
+        paintListCardFromCacheFast(card, token, entry);
+      } else {
+        paintLoadingBadgeAndQueue(card, token, { deferFlush: true });
+      }
+    }
+    if (painted > 0) {
+      debugInfo("gmgn:new-card", { discovered: painted });
+    } else if (isSpaQuiet()) {
+      // 原来视口外的新卡会落到 MO 后半段：SPA 静默期只标脏，其余排一次扫描。
+      spaDomDirty = true;
+    } else {
+      scheduleScan(120);
+    }
   }
 
   function collectDebotNewCardMutations(records) {
@@ -9345,20 +9404,35 @@
     listReturnKeepAliveId = window.setTimeout(tick, 400);
   }
 
-  const trenchBadgeRaf = new WeakMap();
+  // 战壕徽章补画：共享一个 rAF 队列，每帧最多跑 TRENCH_BADGE_FRAME_MS，剩下的下一帧接着画
+  // （js-mcp 2026-12-22：每卡各挂一个 rAF 时，一帧里几十张卡叠加最长 29ms）。
+  const TRENCH_BADGE_FRAME_MS = 6;
+  const trenchBadgeQueue = new Map();
+  let trenchBadgeRafId = 0;
   function scheduleTrenchBadgePaint(card, fn) {
     if (!(card instanceof HTMLElement) || typeof fn !== "function") return;
-    if (trenchBadgeRaf.has(card)) return;
-    const id = window.requestAnimationFrame(() => {
-      trenchBadgeRaf.delete(card);
-      if (!card.isConnected) return;
-      try {
-        fn();
-      } catch (_raf) {
-        // ignore
+    // 排队可能跨几帧：同一张卡后到的请求覆盖旧闭包（Map.set 不改排队位置），
+    // 免得虚拟列表复用后画回旧币 / 旧 entry。
+    trenchBadgeQueue.set(card, fn);
+    if (!trenchBadgeRafId) trenchBadgeRafId = window.requestAnimationFrame(runTrenchBadgeQueue);
+  }
+  function runTrenchBadgeQueue() {
+    trenchBadgeRafId = 0;
+    const t0 = performance.now();
+    for (const [card, fn] of trenchBadgeQueue) {
+      trenchBadgeQueue.delete(card);
+      if (card.isConnected) {
+        try {
+          fn();
+        } catch (_raf) {
+          // ignore
+        }
       }
-    });
-    trenchBadgeRaf.set(card, id);
+      if (performance.now() - t0 > TRENCH_BADGE_FRAME_MS) break;
+    }
+    if (trenchBadgeQueue.size && !trenchBadgeRafId) {
+      trenchBadgeRafId = window.requestAnimationFrame(runTrenchBadgeQueue);
+    }
   }
 
   /** 缓存条目还画不出定案（⏳ / 预览，仍等 /modes 或 host-fee）。 */
@@ -9772,7 +9846,7 @@
   }
 
   // 必须等于 page-hook.js HOOK_VER（打包脚本会校验），否则每页都会重复注入 page-hook。
-  const PAGE_HOOK_VER = "290";
+  const PAGE_HOOK_VER = "291";
   const PAGE_HOOK_INJECT_LOCK_ATTR = "data-flap-page-hook-inject-at";
   let pageHookBgInjectSent = false;
 
@@ -12084,6 +12158,7 @@
   }
 
   function scanVisibleCards() {
+    const scanStartedAt = performance.now();
     if (shouldDeferGmgnTrenchResizeWork()) return;
     // Also guard idle callbacks that were queued before the click transition was armed.
     if (isTokenEnterTransitionActive()) return;
@@ -12360,18 +12435,32 @@
     }
 
     let truncated = false;
-    const sliceBudgetMs = listReturnSoft ? SPA_LIST_RETURN_SLICE_MS : 0;
-    const sliceStarted = sliceBudgetMs > 0 ? performance.now() : 0;
+    // GMGN 常态也切片：未画的卡已排在前面，剩下的交给下一轮 idle（截断后 120ms 续扫）。
+    const sliceBudgetMs = listReturnSoft
+      ? SPA_LIST_RETURN_SLICE_MS
+      : isGmgnHost()
+        ? GMGN_SCAN_SLICE_MS
+        : 0;
+    // GMGN 常态按整次扫描计时（收集候选也算），回列表沿用循环内计时。
+    const sliceStarted =
+      sliceBudgetMs > 0 ? (listReturnSoft ? performance.now() : scanStartedAt) : 0;
+    let sliceVisited = 0;
     for (const card of needWork) {
       if (touched >= budget) {
         truncated = true;
         break;
       }
       // Hard time slice — prevent single longtask ~600ms on GMGN return (js-mcp 0.4.31).
-      if (sliceBudgetMs > 0 && performance.now() - sliceStarted > sliceBudgetMs) {
+      // GMGN 常态至少看完 GMGN_SCAN_SLICE_MIN_CARDS 张，候选收集慢时也有进展。
+      if (
+        sliceBudgetMs > 0 &&
+        (listReturnSoft || sliceVisited >= GMGN_SCAN_SLICE_MIN_CARDS) &&
+        performance.now() - sliceStarted > sliceBudgetMs
+      ) {
         truncated = true;
         break;
       }
+      sliceVisited += 1;
 
       // 身份 CA 唯一：优先行自身 href，禁止 hint/short 覆盖成别的 CA
       // GMGN：TokenItem href 优先；瞬时无 href 时允许 extractToken（ffff/7777 同权，勿直接 continue 饿死）
@@ -20739,15 +20828,7 @@
       applyModeToKnownCards(token, eff, cards);
     });
     if (isGmgnHost()) {
-      try {
-        paintUnpaintedTargetViewportQuick("host-fee", null, true);
-        if (!isTokenDetailRoute()) {
-          paintGmgnCachedViewportCards("host-fee");
-        }
-        if (quickHasOpenOverlay()) scheduleGmgnOverlayPaint("host-fee", 0, false);
-      } catch (_p) {
-        // ignore
-      }
+      scheduleGmgnHostFeeViewportPaint();
     } else if (isDebotHost()) {
       try {
         if (isDebotTokenPage()) kickEmbeddedTrenchBadges("host-fee");
@@ -20761,6 +20842,34 @@
     if (requestQueue.size > 0) {
       maybeFlushRequestQueue("host-fee-upgrade");
     }
+  }
+
+  /**
+   * host-fee 每批（≤48 条）都会到这里；同一帧内多批只补画一次视口
+   * （js-mcp 2026-12-22：逐批同步补画时单条消息最长 19–32ms）。
+   */
+  let gmgnHostFeeViewportRaf = 0;
+  function scheduleGmgnHostFeeViewportPaint() {
+    if (gmgnHostFeeViewportRaf) return;
+    const run = () => {
+      gmgnHostFeeViewportRaf = 0;
+      try {
+        paintUnpaintedTargetViewportQuick("host-fee", null, true);
+        if (!isTokenDetailRoute()) {
+          paintGmgnCachedViewportCards("host-fee");
+        }
+        if (quickHasOpenOverlay()) scheduleGmgnOverlayPaint("host-fee", 0, false);
+      } catch (_p) {
+        // ignore
+      }
+    };
+    // 后台标签 rAF 不跑：直接同步画（切回来时扫卡会再补）。
+    if (!isTabVisible()) {
+      run();
+      return;
+    }
+    // rAF 后再 setTimeout：在这一帧画完、layout 干净时补画，不拖这一帧。
+    gmgnHostFeeViewportRaf = window.requestAnimationFrame(() => window.setTimeout(run, 0));
   }
 
   function installHostFeeBridge() {
@@ -23484,6 +23593,9 @@
     if (taxHost) {
       // 已贴在该 Tax 后面：hybrid 过长换行/裁切也不能重挂（重挂解不了，只会闪）。
       if (icon.previousElementSibling === taxHost) return false;
+      // placeGmgnListTaxBadge 是 appendChild 进 .trenches-tax 的（js-mcp 2026-12-22：
+      // 只认兄弟节点时每张卡每轮都判错位 → renderMode 强制重挂 → MO 再排扫描，空转吃 CPU）。
+      if (icon.parentElement === taxHost) return false;
       if (icon.dataset.feeMountSide !== "tax-after") return true;
       return icon.previousElementSibling !== taxHost;
     }

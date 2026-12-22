@@ -5,7 +5,7 @@
  */
 (function (root) {
   // API 变更必须 +1：插件重载不刷页时 MAIN world 里还留着旧版，同版号会跳过加载。
-  const CORE_VER = 14;
+  const CORE_VER = 15;
   if (root.__flapFeeCore && root.__flapFeeCore.ver === CORE_VER) return;
 
   const TARGET_TOKEN_RE = /^0x[a-fA-F0-9]{36}(8888|7777|ffff)$/i;
@@ -860,6 +860,208 @@
     return foldThirdPartyToolTal(stripFlapPlatformTal(raw, knownCutBps));
   }
 
+  // ---------- GMGN 税收分配多版本（js-mcp 2026-12-22） ----------
+  // 战壕推送不再带 tax_allocation（s_tal），改成 tax_allocation_v2（短键 s_txa）+ token_feature_v2:true。
+  // v2：份额字段带 _share 后缀、数值是字符串，收款方带 role / display_type / is_vault / vault_info，
+  // 没有 market_address / is_vault / vault_factory。GMGN 前端用 OL()（chunk 257073）转回 v1 再画，
+  // 这里照它的口径转，后面的解析（平台抽成、金库、白名单）全部不用改。
+  // 以后出 v3 / v4：按「tax_allocation_vN / s_txaN 取最大 N」挑，内层先按 v2 规则转；
+  // 认不出的结构返回 null（退回 v1 或交给 /modes），不瞎猜。
+  const TAL_V2_SHARE_KEYS = {
+    holder_dividend_share: "dividend",
+    burn_share: "burn_rate",
+    add_liquidity_share: "liquidity",
+    marketing_share: "marketing",
+    giggle_charity_share: "giggle_charity",
+    binance_charity_share: "binance_charity"
+  };
+  // GMGN 详情流里同一结构的短键（_app 的 tax_allocation 解码：hds/bns/als/mks/gcs/bcs/mr/dt…）
+  const TAL_V2_SHORT_KEYS = {
+    aty: "type",
+    mt: "marketing_title",
+    dhg: "dividend_holder_groups",
+    hds: "holder_dividend_share",
+    bns: "burn_share",
+    als: "add_liquidity_share",
+    gcs: "giggle_charity_share",
+    bcs: "binance_charity_share",
+    mks: "marketing_share",
+    mr: "marketing_recipients",
+    dt: "dividend_tokens"
+  };
+  const TAL_V1_HINT_KEYS = ["marketing", "dividend", "burn_rate", "liquidity", "dev_fee"];
+  const talV2Cache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+
+  function shareNum(v) {
+    if (v == null || v === "") return 0;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  /** display_name {en, zh_cn, zh_tw} → v1 alias {en, zhCN, zhTW}。 */
+  function v2Alias(dn) {
+    if (!dn) return undefined;
+    if (typeof dn === "string") return dn;
+    if (typeof dn !== "object") return undefined;
+    return { en: dn.en, zhCN: dn.zh_cn ?? dn.zhCN, zhTW: dn.zh_tw ?? dn.zhTW };
+  }
+
+  function v2Recipient(r) {
+    if (!r || typeof r !== "object") return r;
+    const out = {
+      address: String(r.address ?? r.a ?? r.addr ?? "").trim(),
+      share: shareNum(r.share ?? r.sh)
+    };
+    if (r.is_vault !== undefined) out.is_vault = r.is_vault === true;
+    const alias = v2Alias(r.display_name) || v2Alias(r.alias);
+    if (alias) out.alias = alias;
+    if (r.role) out.role = r.role;
+    if (r.display_type) out.display_type = r.display_type;
+    if (r.platform) out.platform = r.platform;
+    if (r.vault_info && typeof r.vault_info === "object") out.vault_info = r.vault_info;
+    return out;
+  }
+
+  /** 发币人 / 金库这类「自己的」收款方（对照 GMGN OL()：developer/dev → dev，vault 类 → vault）。 */
+  function v2RecipientIsOwn(r) {
+    if (r.is_vault === true) return true;
+    const dt = String(r.display_type || "").toLowerCase();
+    if (dt === "dev" || dt === "vault") return true;
+    const role = String(r.role || "").toLowerCase();
+    return (
+      role === "developer" ||
+      role === "dev" ||
+      role === "vault" ||
+      role === "staking_vault" ||
+      role === "foundation_vault"
+    );
+  }
+
+  function v2DividendTokens(list) {
+    if (!Array.isArray(list)) return list;
+    return list.map((t) =>
+      t && typeof t === "object" && t.share != null ? { ...t, share: shareNum(t.share) } : t
+    );
+  }
+
+  /** 已是 v1 形状（以后的版本沿用旧字段名）就不用转。 */
+  function looksLikeTalV1(o) {
+    for (let i = 0; i < TAL_V1_HINT_KEYS.length; i += 1) {
+      if (o[TAL_V1_HINT_KEYS[i]] != null) return true;
+    }
+    return false;
+  }
+
+  /**
+   * GMGN tax_allocation_v2（及之后同构版本）→ v1 形状（数值为数字）。认不出返回 null。
+   * 同一宿主对象走 WeakMap 缓存，返回值引用稳定（下游 strip / fold 也按引用缓存）。
+   */
+  function gmgnTalV2ToV1(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    if (talV2Cache) {
+      const hit = talV2Cache.get(raw);
+      if (hit !== undefined) return hit;
+    }
+    let src = raw;
+    for (const k in TAL_V2_SHORT_KEYS) {
+      if (raw[k] !== undefined && raw[TAL_V2_SHORT_KEYS[k]] === undefined) {
+        if (src === raw) src = { ...raw };
+        src[TAL_V2_SHORT_KEYS[k]] = raw[k];
+      }
+    }
+    let hasShare = false;
+    const out = {};
+    for (const k in src) {
+      if (!/_share$/.test(k)) continue;
+      hasShare = true;
+      // 已知桶按表改名；以后新增的 xxx_share 去掉后缀放着（下游不认就忽略）。
+      out[TAL_V2_SHARE_KEYS[k] || k.slice(0, -6)] = shareNum(src[k]);
+    }
+    const recsRaw = Array.isArray(src.marketing_recipients) ? src.marketing_recipients : null;
+    let result = null;
+    if (hasShare || recsRaw) {
+      if (src.type != null) out.type = src.type;
+      const recs = recsRaw ? recsRaw.map(v2Recipient) : [];
+      if (recsRaw) out.marketing_recipients = recs;
+      // 只有带收款方时才知道是不是金库；WSS 半包没有收款方就不写，别把旧值盖成 false。
+      if (recsRaw) out.is_vault = recs.some((r) => r && r.is_vault === true);
+      // GMGN OL() 取份额最大的收款方，但插件拿 market_address 判「第三方工具」：
+      // 平台份额比 Dev 大时会选成平台，Dev 被当成工具并回分红（徽章变纯 💎、Dev 屏蔽漏掉）。
+      // 所以不算 Flap 平台；Dev / 金库优先，其次份额最大的普通钱包。
+      let best = null;
+      let bestPri = -1;
+      for (let i = 0; i < recs.length; i += 1) {
+        const r = recs[i];
+        if (!r || !r.address || !(r.share > 0) || isFlapPlatformRecipient(r)) continue;
+        const pri = v2RecipientIsOwn(r) ? 1 : 0;
+        if (pri > bestPri || (pri === bestPri && r.share > best.share)) {
+          best = r;
+          bestPri = pri;
+        }
+      }
+      if (best) out.market_address = best.address;
+      const vaultRec = recs.find((r) => r && r.is_vault === true && r.vault_info);
+      const factory = vaultRec && vaultRec.vault_info.factory;
+      if (factory) out.vault_factory = factory;
+      if (src.dividend_tokens !== undefined) out.dividend_tokens = v2DividendTokens(src.dividend_tokens);
+      if (src.dividend_holder_groups !== undefined) {
+        out.dividend_holder_groups = src.dividend_holder_groups;
+      }
+      result = out;
+    } else if (looksLikeTalV1(src)) {
+      result = src;
+    }
+    if (talV2Cache) talV2Cache.set(raw, result);
+    return result;
+  }
+
+  const TAL_VER_KEY_RE = /^(?:tax_allocation_v|s_txa)(\d*)$/;
+
+  /** 对象上最高版本的 tax_allocation_vN / s_txaN（s_txa 无数字 = v2）。没有 → null。 */
+  function gmgnVersionedTalRaw(obj) {
+    let best = null;
+    let bestVer = 1;
+    for (const k in obj) {
+      const c = k.charCodeAt(0);
+      if (c !== 116 && c !== 115) continue; // 't' / 's'
+      const m = TAL_VER_KEY_RE.exec(k);
+      if (!m) continue;
+      const v = obj[k];
+      if (!v || typeof v !== "object") continue;
+      const ver = m[1] ? Number(m[1]) : 2;
+      if (ver > bestVer) {
+        best = v;
+        bestVer = ver;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * 从 GMGN 行（HTTP / WSS / port / fiber props）取 v1 形状的税收分配。
+   * 规则对齐 GMGN 前端：token_feature_v2 为 true 或没有 v1 时用新版本，否则用 v1。
+   */
+  function gmgnPickTal(obj) {
+    if (!obj || typeof obj !== "object") return null;
+    let v1 = obj.s_tal || obj.tax_allocation || obj.taxAllocation;
+    if (!v1 || typeof v1 !== "object") v1 = null;
+    if (v1 && obj.token_feature_v2 !== true && obj.tfv2 !== true) return v1;
+    const vn = gmgnVersionedTalRaw(obj);
+    if (vn) {
+      const conv = gmgnTalV2ToV1(vn);
+      if (conv) return conv;
+    }
+    return v1;
+  }
+
+  /** 便宜的存在性判断（过滤前置 / 文本嗅探用），不做转换。 */
+  function gmgnHasTal(obj) {
+    if (!obj || typeof obj !== "object") return false;
+    if (obj.s_tal || obj.tax_allocation || obj.taxAllocation) return true;
+    if (obj.s_txa || obj.tax_allocation_v2) return true;
+    return gmgnVersionedTalRaw(obj) != null;
+  }
+
   // ---------- 宿主数据 vs 链上缓存：对不上时触发一次链上重查（0.9.22） ----------
   // 只比四个桶：分红 / 收款（厨师 + 金库 + 慈善合并，避免金库 / 慈善归类口径不同）/ 销毁 / 回流。
   const ALLOC_MISMATCH_TOL_BPS = 300;
@@ -1120,6 +1322,9 @@
     stripFlapPlatformTal,
     foldThirdPartyToolTal,
     normalizeFlapGmgnTal,
+    gmgnTalV2ToV1,
+    gmgnPickTal,
+    gmgnHasTal,
     allocBuckets,
     allocSig,
     hostChainAllocMismatch,

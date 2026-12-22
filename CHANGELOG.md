@@ -2,6 +2,18 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.25**：适配 GMGN 战壕新税收分配格式（「按税收去向屏蔽」恢复生效）；战壕扫卡切片降卡顿。js-mcp 2026-12-22：
+  - **原因**：战壕推送不再带 `tax_allocation`（短键 `s_tal`），改成 `tax_allocation_v2`（短键 `s_txa`）+ `token_feature_v2:true`；GMGN 前端 `token_feature_v2 ? OL(tax_allocation_v2) : tax_allocation`（chunk 257073，Worker 里 `"v1"` 协议会删 v2 字段）。v2 份额带 `_share` 后缀、数值是字符串（`marketing_share:"1"`、`holder_dividend_share`、`burn_share`、`add_liquidity_share`、`giggle/binance_charity_share`），收款方带 `role`（`platform_protocol` / `developer` / `vault`）、`display_type`（`protocol` / `dev` / `vault` / `wallet`）、`is_vault`、`vault_info.factory`，没有 `market_address` / `is_vault` / `vault_factory`。插件只读 `s_tal` / `tax_allocation`，拿不到分配 → `market_bps=0`、数据层不删卡；徽章靠 `/modes` 晚到还能画，但 GMGN 不做 DOM 隐藏，dev 币一直留在新创建列
+  - **兼容层**（fee-core，`CORE_VER` 15）：`gmgnTalV2ToV1` 照 GMGN `OL()` 转回 v1 形状（数字；`market_address` 不算 Flap 平台、Dev / 金库优先、其次份额最大的钱包——GMGN 原样取最大份额，平台比 Dev 大时插件会把 Dev 当第三方工具并回分红；只有带收款方时才写 `is_vault`；`is_vault` / `vault_factory` 从收款方推出；详情流短键 `hds/bns/als/mks/mr/dt` 也认），WeakMap 缓存保证引用稳定；`gmgnPickTal` 按 GMGN 规则选版本，并对以后的 `tax_allocation_vN` / `s_txaN` 取最大 N、内层先按 v2 规则转，新版本沿用 v1 字段名也认，认不出返回 null（退回 v1 或交给 `/modes`）；`gmgnHasTal` 做便宜的存在性判断。page-hook / content 所有直接读 `s_tal` / `tax_allocation` 的地方改走这三个函数，文本嗅探加 `s_txa`。测试 `tests/gmgn-tal-v2.test.js`（Dev 90% / 金库 97% / 纯分红 / Four 四类线上样本、v3 前向兼容、结构守护）
+  - 复测（资金接收阈值 0）：修复前新创建列 `QBIT` 等 Dev 币照常显示；修复后 3 轮共 60 余秒、新创建列出现的 16 个币里 Dev/钱包份额 >0 的 0 个，`sw-om` 每帧删 18–24 个
+  - **战壕卡顿**（content，插桩只在本地 `dist` 副本，不进包）：
+    - `isGmgnTrenchMisplacedBadge` 只认「徽章是 `.trenches-tax` 的下一个兄弟」，但 `placeGmgnListTaxBadge` 是 appendChild 进 `.trenches-tax` 的，每张卡每轮都判错位 → `renderMode` 强制重挂（24s 内 729 次、415ms）。加认 `parentElement === taxHost`，改后 71 次、50ms
+    - GMGN 常态扫卡也切片：从扫描开始算 12ms（`GMGN_SCAN_SLICE_MS`），至少看完 4 张卡，未画的卡排在前面，截断后 120ms 续扫
+    - 新卡 MutationObserver 快路径：回调里只收集，补画挪到帧后（rAF → setTimeout 0），量几何不再强制同步重排；同帧多次合并，画前按当前 href 复核。单次最长 48ms → 11ms
+    - host-fee 每批到达后的视口补画（`paintUnpaintedTargetViewportQuick` + `paintGmgnCachedViewportCards`）合并成每帧一次，放在帧后
+    - 战壕徽章补画从「每卡一个 rAF」改成共享队列，每帧最多 6ms，剩下的下一帧接着画；同一张卡后到的请求覆盖旧闭包（排队位置不变）
+    - 整体（战壕页、来回滚三列、24s）：插件回调总耗时首屏 1343ms → 约 370–630ms；>16ms 的回调 27+ 次 → 2–4 次。主线程忙碌占比 27.2% → 15.7–18.8%（不装插件 22.2%，盘面波动大，只作量级参考）
+  - `HOOK_VER` / `PAGE_HOOK_VER` 291
 - **0.9.24**：GMGN 搜索行不再在官网图标旁多画一枚徽章。js-mcp 2026-12-19（搜「币安链不打羊」）：`0x9bda…7777`、`0x00cb…7777`、`0x7b34…7777` 的官网链接是 `https://dex.coinmarketcap.com/token/bsc/0x…7777`。`fastPaintOverlayFromCache` 在 GMGN 上也用 Debot 路由选择器 `[href*='/token/bsc/']`，`findGmgnOverlayCard` 同样认它，官网小图标被当成一张卡：没有列、没有短地址，走 0.9.23 的 `inline` 兜底接在图标后面（0.9.23 前是无坐标 absolute，叠在图标附近）。用已发布的 0.9.23 复现：这 3 行每行 2 枚（`ext-link:inline` + `row:mc-head`）。现在 `isGmgnSiteTokenLink` 只认站内代币链接（相对 `/bsc/token/…` 或 `gmgn.ai` 主机），GMGN 弹层扫描只用 `/bsc/token/` 选择器并逐个过滤外链，外链嵌在行里时继续往上找整行链接；Debot 不变。复测 16 行，每行 1 枚，外链里 0 枚
 - **0.9.23**：GMGN 钱包详情弹窗不再盖住代币名；搜索框徽章位置可选。js-mcp 2026-12-19：
   - **钱包详情弹窗**（点任意钱包地址弹出的 `pi-modal`，`role=dialog`）：「最近盈亏 / 持有代币」每行是 `<a href="/bsc/token/…">`（248×39，flex），插件把它当搜索弹层行处理。搜索行的三种挂法（L 上方 / 短地址行 / L-H 列上方）在这里都找不到落点：行里没有 `L` 列，也没有 `0x…7777` 短地址文字。`placeOverlayBadgeOnAddress` 却在找短地址之前就写了 `data-fee-overlay-pos="address"` 并把徽章塞进行里，CSS 给了 `position:absolute`、代码没给 `left/top`，徽章落在 flex 容器起点（行最左侧），约 100px 宽、不透明，盖住星标、头像和代币名前半段，徽章长时名字整个看不见。改前实测 28 枚全部 `left` = 行左边、和代币名重叠；打开一次弹窗还多打 27 个币的 `/modes`。现在 `isGmgnWalletModalNode`（`[data-testid="page-modal-wallet-content"]`，行级兜底 `recent-pnl-watch-star`）在 `computeBadgeMountForbidden` 与 `collectOpenDialogRoots` 最先判断：整窗不当扫描根、不画、不打 `/modes`。复测 0 枚、0 次请求，代币名完整；搜索弹层、K 线顶栏照常
