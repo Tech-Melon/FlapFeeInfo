@@ -457,6 +457,8 @@
   // v2 key (v1 transparent toggle inverted / renamed).
   const BADGE_SOLID_DARK_KEY = "flapFeeInfo.badgeSolidDark.v1";
   const DEFAULT_BADGE_SOLID_DARK = false;
+  // 徽章代币名大写显示（只改 CSS 显示，不改 textContent / feeSig，不会触发重挂）。
+  const BADGE_UPPER_KEY = "flapFeeInfo.badgeUpper.v1";
   // Legacy key — migrate once if present.
   const BADGE_DARK_TRANSPARENT_KEY_LEGACY = "flapFeeInfo.badgeDarkTransparent.v1";
   // Per-site badge placement:
@@ -3588,6 +3590,7 @@
   installFeeTooltipGuards();
   hydrateBadgeTheme();
   hydrateBadgeSolidDark();
+  hydrateBadgeUpper();
   hydrateBadgeOffsets();
   hydrateBadgeDragEdit();
   hydrateTaxRecvHidePrefs();
@@ -20979,6 +20982,27 @@
     }
   }
 
+  function applyBadgeUpper(on) {
+    try {
+      if (on === true) document.documentElement.setAttribute("data-flap-badge-upper", "1");
+      else document.documentElement.removeAttribute("data-flap-badge-upper");
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  function hydrateBadgeUpper() {
+    if (!isExtensionContextValid() || !chrome.storage?.local) return;
+    try {
+      chrome.storage.local.get([BADGE_UPPER_KEY], (items) => {
+        if (!isExtensionContextValid() || chrome.runtime.lastError) return;
+        applyBadgeUpper(items?.[BADGE_UPPER_KEY] === true);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   function hydrateBadgeSolidDark() {
     if (!isExtensionContextValid() || !chrome.storage?.local) return;
     try {
@@ -21675,6 +21699,9 @@
         if (changes[BADGE_SOLID_DARK_KEY]) {
           badgeSolidDark = changes[BADGE_SOLID_DARK_KEY].newValue === true;
           dirty = true;
+        }
+        if (changes[BADGE_UPPER_KEY]) {
+          applyBadgeUpper(changes[BADGE_UPPER_KEY].newValue === true);
         }
         if (changes[BADGE_OFFSET_KEY]) {
           badgeOffsets = normalizeBadgeOffsets(changes[BADGE_OFFSET_KEY].newValue);

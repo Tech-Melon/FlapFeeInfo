@@ -929,3 +929,8 @@ a[href*="/token/"].flap-sym-dup {
     0 0 0 1px rgba(0, 0, 0, 0.45),
     0 1px 3px rgba(0, 0, 0, 0.45);
 }
+
+/* 代币名大写显示开关（flapFeeInfo.badgeUpper.v1）：只改显示，textContent 不变 */
+html[data-flap-badge-upper="1"] .gmgn-fee-mode-icon {
+  text-transform: uppercase;
+}

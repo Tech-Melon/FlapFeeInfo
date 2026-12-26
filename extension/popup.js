@@ -2,6 +2,7 @@
   const PREFS_KEY = "flapFeeInfo.displayPrefs.v1";
   const THEME_KEY = "flapFeeInfo.badgeTheme.v1";
   const SOLID_DARK_KEY = "flapFeeInfo.badgeSolidDark.v1";
+  const BADGE_UPPER_KEY = "flapFeeInfo.badgeUpper.v1";
   const DARK_TRANSPARENT_KEY_LEGACY = "flapFeeInfo.badgeDarkTransparent.v1";
   const OFFSET_KEY = "flapFeeInfo.badgeOffset.v2";
   const DRAG_KEY = "flapFeeInfo.badgeDragEdit.v1";
@@ -157,6 +158,8 @@
       themeHighContrast: "高对比",
       solidDarkTitle: "深色背景",
       solidDarkDesc: "仅「深色」主题可调：勾选=实心深底；默认=半透明配色",
+      badgeUpperTitle: "代币名大写",
+      badgeUpperDesc: "徽章里的代币名全部大写显示（如 FXion → FXION）；默认关",
       themeHintDefault: "深色可调背景；「高对比」固定实心深底+彩色字（不可调透明）。",
       themeHintDarkSolid: "深色 + 深色背景：实心深底（贴近卡片底色），彩色字边。",
       themeHintDarkTranslucent: "深色默认：半透明色底 + 彩色字（经典样式，无渐变）。",
@@ -394,6 +397,8 @@
       themeHighContrast: "High contrast",
       solidDarkTitle: "Solid dark fill",
       solidDarkDesc: "Dark theme only: on = solid card-like fill; off = translucent accents",
+      badgeUpperTitle: "Uppercase token names",
+      badgeUpperDesc: "Show token names in badges in uppercase (FXion → FXION); off by default",
       themeHintDefault:
         "Dark theme: optional solid fill. High contrast: always solid dark chip (no transparent).",
       themeHintDarkSolid: "Dark + solid fill: opaque chip near card background, accent text.",
@@ -602,6 +607,25 @@
   const themeLight = document.getElementById("themeLight");
   const solidDarkToggle = document.getElementById("solidDarkToggle");
   const solidDarkRow = document.getElementById("solidDarkRow");
+  const badgeUpperToggle = document.getElementById("badgeUpperToggle");
+  // 代币名大写：独立开关，只读写自己的键。
+  try {
+    chrome.storage.local.get([BADGE_UPPER_KEY], (items) => {
+      void chrome.runtime?.lastError;
+      if (badgeUpperToggle) badgeUpperToggle.checked = items?.[BADGE_UPPER_KEY] === true;
+    });
+  } catch {
+    // ignore
+  }
+  badgeUpperToggle?.addEventListener("change", () => {
+    try {
+      chrome.storage.local.set({ [BADGE_UPPER_KEY]: badgeUpperToggle.checked === true }, () => {
+        void chrome.runtime?.lastError;
+      });
+    } catch {
+      // ignore
+    }
+  });
   const themeHint = document.getElementById("themeHint");
   const offsetHint = document.getElementById("offsetHint");
   const btnOffsetReset = document.getElementById("btnOffsetReset");
