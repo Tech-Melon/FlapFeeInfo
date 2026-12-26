@@ -1986,7 +1986,35 @@
   function searchOverlayHostReady(entry) {
     if (!entry || entry.source_host !== "gmgn") return false;
     if (isFeeLoadingEntry(entry) || isHostFeeEntryPending(entry)) return false;
-    return hostFeeCanSkipModes(entry) && !geniusHostNeedsRecv(entry);
+    if (hostFeeMayBeUnflaggedVault(entry)) return false;
+    if (hostFeeCanSkipModes(entry) && !geniusHostNeedsRecv(entry)) return true;
+    return searchZeroQuoteHostReady(entry);
+  }
+
+  /**
+   * 0.9.29：宿主没标金库、收款地址尾号却是 6666（Flap 金库合约的靓号）→ 多半是 🎁 金库，
+   * 只用宿主会画成 👨🍳。js-mcp 2026-12-26 抽 GMGN 搜索 163 枚：19 枚「营销 → 链上 gift」全是 6666，
+   * 88 枚真 creator 里只有 1 枚是 6666（多问一次 /modes 无害）。
+   */
+  function hostFeeMayBeUnflaggedVault(entry) {
+    if (entry.is_vault || (Number(entry.market_bps) || 0) <= 0) return false;
+    const addrs = [entry.vault_address].concat(Array.isArray(entry.recv_addrs) ? entry.recv_addrs : []);
+    return addrs.some((a) => /6666$/i.test(String(a || "")));
+  }
+
+  /**
+   * 0.9.29：GMGN 搜索回包的原生 BNB 池 Flap/Four 币 quote_address 是零地址（战壕也一样）。
+   * hostFeeQuoteReady 只认 WBNB，零地址币全部被送去 /modes（一次搜索 20+ 枚，冷币多等 1–2s）。
+   * js-mcp 2026-12-26：163 枚零地址币链上底池 163 枚都是 BNB，所以搜索里零地址按 BNB 算齐套；
+   * 金库 / 待查链（__needsChain）/ Genius / pons 照旧走 /modes。只放宽搜索，战壕不动。
+   */
+  function searchZeroQuoteHostReady(entry) {
+    if (entry.is_vault || entry.is_stocks_vault || entry.__needsChain === true) return false;
+    if (entry.__pons_v2 === true || isGeniusFeeEntry(entry)) return false;
+    if (entry.platform !== "flap" && entry.platform !== "four") return false;
+    if (!quoteTokenConfirmedNative(entry.quote_token || entry.quote_address || "")) return false;
+    if (!quoteSymbolLooksNative(entry.quote_symbol)) return false;
+    return hostFeePaintComplete(Object.assign({}, entry, { quote_token: WBNB_ADDRESS }));
   }
 
   function overlayHasModesResult(entry) {
@@ -2031,9 +2059,45 @@
     }
     searchOverlayModesTokens.add(tok);
     cancelIncompleteModes(tok);
+    // 0.9.29：已在主批 / 热通道途中的不再入队（扫弹层会反复调这里，js-mcp 见同一批币并行发两次）。
+    // pending / 失败的由回包后的 deferTokenRetry 重排。
+    if (activeBatchTokens.includes(tok) || hotLaneTokens.includes(tok)) return;
     if (!requestQueue.has(tok)) queueToken(tok, { deferFlush: true, forceModes: true });
-    kickHotLaneIfBusy();
+    scheduleSearchHotKick();
     scheduleBatchFlush({ immediate: true, delayMs: 0 });
+  }
+
+  /**
+   * 0.9.29：搜索弹层的币已有宿主占位时，Worker 回 pending 后 deferTokenRetry 不管它（防战壕请求风暴），
+   * 弹层也不会再扫，于是 🎁 金库币一直停在宿主的 👨🍳 / ⏳（js-mcp：LION、MK 两枚 6666 金库）。
+   * 这里只给搜索弹层里的币补问，按 GMGN pending 快表最多 3 次，之后交给扫卡。
+   */
+  const searchPendingRetries = new Map();
+  function retrySearchOverlayPending(token) {
+    const tok = String(token || "").toLowerCase();
+    if (!tok || !searchOverlayModesTokens.has(tok)) return;
+    const n = (searchPendingRetries.get(tok) || 0) + 1;
+    if (n > GMGN_PENDING_RETRY_EARLY_MS.length) return;
+    searchPendingRetries.set(tok, n);
+    if (searchPendingRetries.size > 600) {
+      searchPendingRetries.delete(searchPendingRetries.keys().next().value);
+    }
+    window.setTimeout(() => {
+      if (!searchOverlayModesTokens.has(tok) || !tokenNeedsModesFetch(tok)) return;
+      queueSearchOverlayModes(tok);
+    }, GMGN_PENDING_RETRY_EARLY_MS[n - 1]);
+  }
+
+  // 0.9.29：一次搜索回包会逐枚调 queueSearchOverlayModes。热通道同步就发，
+  // 逐枚 kick 会让第一枚单独成批、其余再等它回来（js-mcp：先发 1 枚、再发 34 枚）。
+  // 同一轮任务里只在末尾 kick 一次。
+  let searchHotKickTimer = 0;
+  function scheduleSearchHotKick() {
+    if (searchHotKickTimer) return;
+    searchHotKickTimer = window.setTimeout(() => {
+      searchHotKickTimer = 0;
+      kickHotLaneIfBusy();
+    }, 0);
   }
 
   /** search_v3 / Debot search 回包即入队，与结果行 DOM 并行。 */
@@ -16318,6 +16382,7 @@
     );
     pendingSet.forEach((t) => {
       if (!modeCache.has(t)) deferTokenRetry(t, "pending");
+      else retrySearchOverlayPending(t);
     });
     missingSet.forEach((t) => {
       if (!modeCache.has(t) && !pendingSet.has(t)) deferTokenRetry(t, "missing");
@@ -16371,8 +16436,18 @@
     // 主批在发 Genius（wait_chain 常要好几秒）：热通道只发 Flap/Four，且不限视口，
     // 两类互不排队。主批在发 Flap/Four：热通道照旧优先 Genius，其次视口热 token。
     const mainGenius = activeMainBatchKind === "genius";
+    // 0.9.29：用户正在搜索 → 搜索弹层的 Flap/Four 先走热通道，不排在战壕主批后面
+    // （js-mcp：搜索回包后等主批 677ms 才发）。上限放宽到一整批，搜索最多 36 枚。
+    const searchCap = serverMaxBatch > 0 ? serverMaxBatch : MAX_BATCH_TOKENS;
+    const searchHot = [];
+    for (const token of searchOverlayModesTokens) {
+      if (!requestQueue.has(token) || activeBatchTokens.includes(token)) continue;
+      if (isGeniusFunToken(token) || !tokenNeedsModesFetch(token)) continue;
+      searchHot.push(token);
+      if (searchHot.length >= searchCap) break;
+    }
     const hotTokens = [];
-    for (const token of requestQueue) {
+    for (const token of searchHot.length ? [] : requestQueue) {
       // 主批已带上的 token 不重复请求（CF/后端虽会合并，但省一份带宽）。
       if (activeBatchTokens.includes(token)) continue;
       const genius = isGeniusFunToken(token);
@@ -16392,7 +16467,7 @@
       }
     }
     const geniusHot = mainGenius ? [] : hotTokens.filter((t) => isGeniusFunToken(t));
-    const sendHot = geniusHot.length ? geniusHot : hotTokens;
+    const sendHot = searchHot.length ? searchHot : geniusHot.length ? geniusHot : hotTokens;
     if (sendHot.length === 0) return;
     sendHot.forEach((token) => {
       requestQueue.delete(token);

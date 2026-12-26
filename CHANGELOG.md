@@ -2,6 +2,12 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.29**：GMGN 搜索提速。js-mcp 2026-12-26 冷搜索（Penguin）回包后约 3.5s 才画完：
+  - **零地址底池算齐套（只在搜索）**：原生 BNB 池的 Flap/Four 币，GMGN `quote_address` 是零地址（战壕也一样），`hostFeeQuoteReady` 只认 WBNB，这类币全部被送去 `/modes`（一次 20+ 枚，冷币还要等后端查链约 1.1s）。抽 GMGN 搜索 163 枚零地址币，链上底池 163 枚都是 BNB。`searchZeroQuoteHostReady`：Flap/Four、非金库、不待查链、底池名是 BNB 的零地址币按 WBNB 判齐套，直接用宿主数据画。战壕判定不动
+  - **宿主没标金库的 6666 收款地址仍走 `/modes`**（`hostFeeMayBeUnflaggedVault`）：同一批里 19 枚宿主只写「营销」、链上是 🎁 金库，收款地址全是 6666 尾号；88 枚真创作者只有 1 枚是 6666。对整个搜索快路径生效，避免 🎁 被画成 👨🍳
+  - **搜索不排在战壕主批后面**：主批在途时，热通道（`flushHotLane`）先发搜索弹层的 Flap/Four，上限一整批（原先只认战壕视口热 token，搜索要等主批回来，实测多等 0.8s）；搜索回包逐枚入队时热通道只在末尾 kick 一次（`scheduleSearchHotKick`），不再先单发 1 枚；已在主批 / 热通道途中的币不再重复入队（扫弹层会反复调，实测同一批币并行发两次）
+  - **搜索 pending 补查**（`retrySearchOverlayPending`）：搜索里的币已有宿主占位时，Worker 回 `pending` 后 `deferTokenRetry` 不管它（防战壕请求风暴），弹层也不会再扫，金库币一直停在宿主的 👨🍳 或 ⏳（js-mcp：LION `…61527777`、MK `…da667777` 两枚 6666 金库）。只对搜索弹层里的币按 GMGN pending 快表（600/1400/2800ms）最多补问 3 次
+  - js-mcp 验收：5 个冷关键词（Bear/Wolf/Fox/Duck/Shark）首个徽章约 0.68s、全部画完约 1.8s（原约 3.5–4.2s）；169 枚徽章与链上 `/modes` 对比，除 4444 只画底池、展示名截 6 字外全部一致
 - **0.9.28**：FAC 在战壕里更早出现，不用点进 K 线。用户反馈 `0xa0ac…7777`（💎95% + 🎁5%，建币时即 FAC，链上无单币审计事件）在战壕不显示、点进 K 线才出：
   - 后端排查：这枚币 21:05 才第一次被查链（`risk_level=1`），之前没人发过 `/modes`。战壕宿主数据齐套走 `hostFeeCanSkipModes`，FAC 只能靠补问，而补问被两道门拦住：① 宿主条目 `is_vault=false`（推送没收款方，5% 金库份额标不出金库）② 徽章画好后稳定不重画，`noteFacCandidate` 只在 `renderMode` 里判断市值，币后来涨过 $8k 也不会再问。K 线页不看市值，所以点进去才出
   - 补问门槛改成「可能是金库」：链上 `is_vault`，或宿主有营销 / 金库份额（链上回非金库后不再问）。`🛡️FAC` 显示只认链上 FAC 记录，不再要求宿主 `is_vault`
