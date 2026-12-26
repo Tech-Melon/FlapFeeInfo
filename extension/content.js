@@ -1806,7 +1806,11 @@
     if (isGeniusModesSettled(entry)) {
       return hostFeeAllocationBps(entry) > 0 || entry.mode === "unknown";
     }
-    if (entry.source_host) return hostFeePaintComplete(entry);
+    if (entry.source_host) {
+      if (hostFeePaintComplete(entry)) return true;
+      // 0.9.30：战壕也认零地址原生池（0.9.29 只在搜索里认）；宿主没标金库的 6666 照旧 /modes。
+      return hostZeroQuoteReady(entry) && !hostFeeMayBeUnflaggedVault(entry);
+    }
     if (entry.__needsChain === true) return false;
     if (hostFeeAllocationBps(entry) <= 0) return false;
     // /modes 还没落盘且报价地址不是原生、也没有展示名（另一枚 7777 当底池）→ 继续打。
@@ -1987,8 +1991,7 @@
     if (!entry || entry.source_host !== "gmgn") return false;
     if (isFeeLoadingEntry(entry) || isHostFeeEntryPending(entry)) return false;
     if (hostFeeMayBeUnflaggedVault(entry)) return false;
-    if (hostFeeCanSkipModes(entry) && !geniusHostNeedsRecv(entry)) return true;
-    return searchZeroQuoteHostReady(entry);
+    return hostFeeCanSkipModes(entry) && !geniusHostNeedsRecv(entry);
   }
 
   /**
@@ -2006,15 +2009,43 @@
    * 0.9.29：GMGN 搜索回包的原生 BNB 池 Flap/Four 币 quote_address 是零地址（战壕也一样）。
    * hostFeeQuoteReady 只认 WBNB，零地址币全部被送去 /modes（一次搜索 20+ 枚，冷币多等 1–2s）。
    * js-mcp 2026-12-26：163 枚零地址币链上底池 163 枚都是 BNB，所以搜索里零地址按 BNB 算齐套；
-   * 金库 / 待查链（__needsChain）/ Genius / pons 照旧走 /modes。只放宽搜索，战壕不动。
+   * 金库 / 待查链（__needsChain）/ Genius / pons 照旧走 /modes。
+   * 0.9.30：搜索和战壕共用（hostFeeCanSkipModes 里调用）；只认 GMGN 宿主数据（Debot 没抽样核对过）。
    */
-  function searchZeroQuoteHostReady(entry) {
+  function hostZeroQuoteReady(entry) {
+    if (!entry || entry.source_host !== "gmgn") return false;
     if (entry.is_vault || entry.is_stocks_vault || entry.__needsChain === true) return false;
     if (entry.__pons_v2 === true || isGeniusFeeEntry(entry)) return false;
     if (entry.platform !== "flap" && entry.platform !== "four") return false;
     if (!quoteTokenConfirmedNative(entry.quote_token || entry.quote_address || "")) return false;
     if (!quoteSymbolLooksNative(entry.quote_symbol)) return false;
+    // 有营销份额却不知道收款地址（部分战壕推送不带）：没法用 6666 排除金库，交给 /modes。
+    if ((Number(entry.market_bps) || 0) > 0) {
+      const recv = String(entry.vault_address || "").toLowerCase();
+      if (!/^0x[a-f0-9]{40}$/.test(recv) || /^0x0{40}$/.test(recv)) return false;
+    }
     return hostFeePaintComplete(Object.assign({}, entry, { quote_token: WBNB_ADDRESS }));
+  }
+
+  /**
+   * 0.9.30：零地址快路径画的是宿主的 👨‍🍳，但「宿主只写营销、链上是金库」并不全是 6666 尾号
+   * （js-mcp 抽 452 枚：53 枚漏标金库，47 枚 6666，零地址里另有 3 枚不是 6666 的老金库）。
+   * 先照宿主画（不画 ⏳），再在后台问一次 /modes 核对（wantRevalidate 不带 refresh，攒进普通批次）；
+   * Worker 回 pending 再问，最多 3 次。链上结果回来后照常覆盖宿主徽章。
+   */
+  function hostZeroQuoteNeedsVerify(entry) {
+    if (!entry || (Number(entry.market_bps) || 0) <= 0) return false;
+    return !hostFeePaintComplete(entry) && hostZeroQuoteReady(entry);
+  }
+
+  const hostVerifyTries = new Map();
+  function scheduleHostVerify(token) {
+    const tok = String(token || "").toLowerCase();
+    const n = hostVerifyTries.get(tok) || 0;
+    if (!tok || n >= 3) return;
+    hostVerifyTries.set(tok, n + 1);
+    if (hostVerifyTries.size > 600) hostVerifyTries.delete(hostVerifyTries.keys().next().value);
+    wantRevalidate(tok, false);
   }
 
   function overlayHasModesResult(entry) {
@@ -16382,7 +16413,10 @@
     );
     pendingSet.forEach((t) => {
       if (!modeCache.has(t)) deferTokenRetry(t, "pending");
-      else retrySearchOverlayPending(t);
+      else {
+        retrySearchOverlayPending(t);
+        if (hostVerifyTries.has(t)) scheduleHostVerify(t);
+      }
     });
     missingSet.forEach((t) => {
       if (!modeCache.has(t) && !pendingSet.has(t)) deferTokenRetry(t, "missing");
@@ -21355,6 +21389,7 @@
         }
       } else {
         releaseQueuedTokenIfHostFeeReady(token);
+        if (hostZeroQuoteNeedsVerify(entry)) scheduleHostVerify(token);
       }
       confirmed.push([token, entry]);
       ingestFeeAndNotifyListHide(token, entry);

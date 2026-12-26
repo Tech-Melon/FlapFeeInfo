@@ -2,6 +2,10 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.30**：战壕也认零地址原生 BNB 池；后端新金库币查链从逐个 RPC 改成整批。
+  - **插件**：0.9.29 的零地址判定（改名 `hostZeroQuoteReady`）挪进 `hostFeeCanSkipModes` 的宿主分支，战壕和搜索共用：GMGN 宿主、Flap/Four、非金库、不待查链、底池名是 BNB，且有营销份额时必须带收款地址（部分战壕推送不带，没法用 6666 排除金库），收款地址尾号 6666 的照旧 `/modes`。Debot 不放宽（没抽样核对）。js-mcp 战壕抽 37 条宿主数据：26 条零地址，9 条按新规则直接画，与链上 `/modes` 9/9 一致
+  - **零地址快路径后台核对**（`hostZeroQuoteNeedsVerify` / `scheduleHostVerify`）：扩大到 452 枚样本后，「宿主只写营销、链上是金库」53 枚里 47 枚是 6666，另有 6 枚老金库不是（零地址 3 枚、WBNB 3 枚）。零地址快路径里有营销份额的币先按宿主画（不画 ⏳），再用 `wantRevalidate(tok,false)` 攒进普通批次问一次 `/modes`，回 pending 再问，最多 3 次；链上结果回来照常覆盖。WBNB 底池的老路径（0.9.16 起就信宿主）没加核对
+  - **后端（`fee_mode.py`）**：查链慢的原因是 hk0 到 NodeReal（`bsc-mainnet.nodereal.io` 解析到美东 AWS）单次 RPC 往返约 230ms（NodeReal 后台的 81ms 是它自己的处理时间），而每个新金库币还要单独读一次篮子：`getSupportedAssetsWithNames().call()`，普通税收金库没有这个 view，web3 报错前再补一次 `eth_getCode`，每个金库 2 次串行 RPC。新增 `prime_vault_baskets`：整批金库在 `_prime_flap_symbols` 里一次 Multicall3 读两个 view，写进 `_basket_cache`（整批失败不写，回落逐个读）。hk0 实测 9 枚冷币（含 2 枚币股金库）16 次 RPC / 4.1s → 4 次 / 1.08s，篮子与标签逐项一致
 - **0.9.29**：GMGN 搜索提速。js-mcp 2026-12-26 冷搜索（Penguin）回包后约 3.5s 才画完：
   - **零地址底池算齐套（只在搜索）**：原生 BNB 池的 Flap/Four 币，GMGN `quote_address` 是零地址（战壕也一样），`hostFeeQuoteReady` 只认 WBNB，这类币全部被送去 `/modes`（一次 20+ 枚，冷币还要等后端查链约 1.1s）。抽 GMGN 搜索 163 枚零地址币，链上底池 163 枚都是 BNB。`searchZeroQuoteHostReady`：Flap/Four、非金库、不待查链、底池名是 BNB 的零地址币按 WBNB 判齐套，直接用宿主数据画。战壕判定不动
   - **宿主没标金库的 6666 收款地址仍走 `/modes`**（`hostFeeMayBeUnflaggedVault`）：同一批里 19 枚宿主只写「营销」、链上是 🎁 金库，收款地址全是 6666 尾号；88 枚真创作者只有 1 枚是 6666。对整个搜索快路径生效，避免 🎁 被画成 👨🍳

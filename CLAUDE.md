@@ -419,7 +419,7 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 
 | 站点 | 识别方式 |
 |------|----------|
-| Debot / Gungnir | 战壕 `[aria-label*="流动池"]` / `img[alt]`（如 `BNB 流动池`）；**搜索弹层不走 host-fee / tokenPair 快路径，只等 `/modes`**（GMGN 搜索 0.9.16 起相反：`search_v4` 的 `tax_allocation` 齐套就不打 `/modes`；0.9.29 起零地址底池 `0x0…0` 在搜索里按 BNB 算齐套，宿主没标金库但收款地址尾号 6666 的仍走 `/modes`，搜索的 `/modes` 走热通道不排在战壕主批后面）。已画出的非 BNB 底池不得被空 DOM 默认 BNB 回退 |
+| Debot / Gungnir | 战壕 `[aria-label*="流动池"]` / `img[alt]`（如 `BNB 流动池`）；**搜索弹层不走 host-fee / tokenPair 快路径，只等 `/modes`**（GMGN 搜索 0.9.16 起相反：`search_v4` 的 `tax_allocation` 齐套就不打 `/modes`；0.9.29 起零地址底池 `0x0…0` 在搜索里按 BNB 算齐套（0.9.30 起战壕也一样，`hostZeroQuoteReady`；只认 GMGN），宿主没标金库但收款地址尾号 6666 的仍走 `/modes`，搜索的 `/modes` 走热通道不排在战壕主批后面）。已画出的非 BNB 底池不得被空 DOM 默认 BNB 回退 |
 | GMGN RWA/美股 | `img[alt$=" quote icon"]` 或 `/static/quotes/{sym}.png` |
 | GMGN 特殊报价 | `data-icon` / `/static/icons/icon_usd1_*` 等 → `USD1` / `USDT` / `USDC` / `WETH`；Robinhood `icon_robinhoodeth` → `ETH` |
 | GMGN 默认 BNB 池 | **常无图标**（`quote_address=0x0`）；BSC 上无特殊报价时默认 `BNB` |
@@ -548,7 +548,7 @@ uv run flap-fee-server
 | `FLAP_FEE_BSC_RPC_NR` | NodeReal 主 RPC（优先） |
 | `FLAP_FEE_BSC_RPC_QN` | 旧键；仅当 URL 不是 QuickNode 时兼容（现网已是 NodeReal） |
 | `FLAP_FEE_BSC_RPC` | 备用 / 公共 seed |
-| `FLAP_FEE_RPC_RPS_LIMIT` | 主 RPC 限速（生产 **30**/s）。NodeReal **Growth** 套餐：**700 CUPS**、**500M CU/月**、15 API Key；调高前先看 NodeReal 后台 CU 用量与限流，勿照搬旧 QuickNode 时代的 100 |
+| `FLAP_FEE_RPC_RPS_LIMIT` | 主 RPC 限速（生产 **30**/s）。NodeReal **Growth** 套餐：**700 CUPS**、**500M CU/月**、15 API Key；调高前先看 NodeReal 后台 CU 用量与限流，勿照搬旧 QuickNode 时代的 100。2026-12-26 实测 hk0 到 NodeReal 单次 RPC 往返约 230ms（解析到美东），查链耗时主要看串行 RPC 次数，不是这个限速；新增查链逻辑要整批 Multicall，别逐币 `.call()` |
 | `FLAP_FEE_MAX_FETCH_WORKERS` | 并发（生产 **48**；受上面 rps 限速约束，不会超 CUPS） |
 | `FLAP_FEE_API_TOKEN` | Bearer；生产必开 |
 
