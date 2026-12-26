@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 291;
+  const HOOK_VER = 292;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -2092,8 +2092,11 @@
   function collectBscTaxSearchTokens(json) {
     const out = [];
     const seen = new Set();
+    // 0.9.31：宿主数据每条都要收（尾号 4444 / brew 只靠它画徽章），只给 /modes 预取的 out 封顶 36。
+    // 原先满 36 就整段停：搜索 86 条时第 37 个税币之后的 4444 一个徽章都不画（js-mcp：Horse 搜索「哭哭马」）。
+    const OUT_MAX = 36;
     const visit = (c) => {
-      if (!c || typeof c !== "object" || out.length >= 36) return;
+      if (!c || typeof c !== "object") return;
       const chain = String(c.chain || c.network || c.chain_id || "").toLowerCase();
       if (chain && chain !== "bsc" && chain !== "56") return;
       if (!chain && !isBscPageContext()) return;
@@ -2148,7 +2151,7 @@
       if (genius || suffixGenius) rememberGeniusFunAddr(addr);
       pushSearchHostFee();
       seen.add(addr);
-      out.push(addr);
+      if (out.length < OUT_MAX) out.push(addr);
     };
     try {
       const data = json && json.data;
@@ -2159,7 +2162,7 @@
       if (Array.isArray(data)) bags.push(data);
       for (let b = 0; b < bags.length; b += 1) {
         const bag = bags[b];
-        for (let i = 0; i < bag.length && out.length < 36; i += 1) visit(bag[i]);
+        for (let i = 0; i < bag.length && i < 200; i += 1) visit(bag[i]);
       }
     } catch (_walk) {
       // ignore

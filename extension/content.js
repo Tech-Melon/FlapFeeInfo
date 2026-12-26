@@ -1807,9 +1807,11 @@
       return hostFeeAllocationBps(entry) > 0 || entry.mode === "unknown";
     }
     if (entry.source_host) {
+      // 0.9.31：Flap 非金库、有营销份额的宿主数据不可信（可能是漏标的金库 / 慈善基金），必须等链上。
+      if (hostFeeNeedsChainConfirm(entry)) return false;
       if (hostFeePaintComplete(entry)) return true;
-      // 0.9.30：战壕也认零地址原生池（0.9.29 只在搜索里认）；宿主没标金库的 6666 照旧 /modes。
-      return hostZeroQuoteReady(entry) && !hostFeeMayBeUnflaggedVault(entry);
+      // 0.9.30：战壕也认零地址原生池（0.9.29 只在搜索里认）。
+      return hostZeroQuoteReady(entry);
     }
     if (entry.__needsChain === true) return false;
     if (hostFeeAllocationBps(entry) <= 0) return false;
@@ -1990,19 +1992,21 @@
   function searchOverlayHostReady(entry) {
     if (!entry || entry.source_host !== "gmgn") return false;
     if (isFeeLoadingEntry(entry) || isHostFeeEntryPending(entry)) return false;
-    if (hostFeeMayBeUnflaggedVault(entry)) return false;
     return hostFeeCanSkipModes(entry) && !geniusHostNeedsRecv(entry);
   }
 
   /**
-   * 0.9.29：宿主没标金库、收款地址尾号却是 6666（Flap 金库合约的靓号）→ 多半是 🎁 金库，
-   * 只用宿主会画成 👨🍳。js-mcp 2026-12-26 抽 GMGN 搜索 163 枚：19 枚「营销 → 链上 gift」全是 6666，
-   * 88 枚真 creator 里只有 1 枚是 6666（多问一次 /modes 无害）。
+   * 0.9.31：Flap 币宿主写「营销」、没标金库时不能只信宿主。js-mcp 2026-12-26 抽 452 枚：
+   * 53 枚链上其实是 🎁 金库（47 枚收款地址 6666，6 枚是不带 6666 的老金库，如 QLM `…62cb7777`）；
+   * 营销地址若是 Giggle / 币安慈善基金，链上也会改判。这类币一律等 /modes，期间画 ⏳（最多
+   * HOST_PARTIAL_LOADING_MAX_MS），不先画宿主的 👨‍🍳。Four（ffff）没有金库，宿主口径与链上一致，不受影响。
+   * Flap 纯分红 / 销毁 / 回流（没有营销、不是金库）仍可直接画。
    */
-  function hostFeeMayBeUnflaggedVault(entry) {
-    if (entry.is_vault || (Number(entry.market_bps) || 0) <= 0) return false;
-    const addrs = [entry.vault_address].concat(Array.isArray(entry.recv_addrs) ? entry.recv_addrs : []);
-    return addrs.some((a) => /6666$/i.test(String(a || "")));
+  function hostFeeNeedsChainConfirm(entry) {
+    if (!entry || !entry.source_host || entry.platform !== "flap") return false;
+    if (entry.__pons_v2 === true || entry.__poolOnly === true || isGeniusFeeEntry(entry)) return false;
+    // 宿主已标金库的也要等：金库发什么币（🎁→USDT / →QQQB / 📈篮子）和 🛡FAC 只有链上有。
+    return entry.is_vault === true || (Number(entry.market_bps) || 0) > 0;
   }
 
   /**
@@ -2019,33 +2023,7 @@
     if (entry.platform !== "flap" && entry.platform !== "four") return false;
     if (!quoteTokenConfirmedNative(entry.quote_token || entry.quote_address || "")) return false;
     if (!quoteSymbolLooksNative(entry.quote_symbol)) return false;
-    // 有营销份额却不知道收款地址（部分战壕推送不带）：没法用 6666 排除金库，交给 /modes。
-    if ((Number(entry.market_bps) || 0) > 0) {
-      const recv = String(entry.vault_address || "").toLowerCase();
-      if (!/^0x[a-f0-9]{40}$/.test(recv) || /^0x0{40}$/.test(recv)) return false;
-    }
     return hostFeePaintComplete(Object.assign({}, entry, { quote_token: WBNB_ADDRESS }));
-  }
-
-  /**
-   * 0.9.30：零地址快路径画的是宿主的 👨‍🍳，但「宿主只写营销、链上是金库」并不全是 6666 尾号
-   * （js-mcp 抽 452 枚：53 枚漏标金库，47 枚 6666，零地址里另有 3 枚不是 6666 的老金库）。
-   * 先照宿主画（不画 ⏳），再在后台问一次 /modes 核对（wantRevalidate 不带 refresh，攒进普通批次）；
-   * Worker 回 pending 再问，最多 3 次。链上结果回来后照常覆盖宿主徽章。
-   */
-  function hostZeroQuoteNeedsVerify(entry) {
-    if (!entry || (Number(entry.market_bps) || 0) <= 0) return false;
-    return !hostFeePaintComplete(entry) && hostZeroQuoteReady(entry);
-  }
-
-  const hostVerifyTries = new Map();
-  function scheduleHostVerify(token) {
-    const tok = String(token || "").toLowerCase();
-    const n = hostVerifyTries.get(tok) || 0;
-    if (!tok || n >= 3) return;
-    hostVerifyTries.set(tok, n + 1);
-    if (hostVerifyTries.size > 600) hostVerifyTries.delete(hostVerifyTries.keys().next().value);
-    wantRevalidate(tok, false);
   }
 
   function overlayHasModesResult(entry) {
@@ -2103,19 +2081,23 @@
    * 弹层也不会再扫，于是 🎁 金库币一直停在宿主的 👨🍳 / ⏳（js-mcp：LION、MK 两枚 6666 金库）。
    * 这里只给搜索弹层里的币补问，按 GMGN pending 快表最多 3 次，之后交给扫卡。
    */
-  const searchPendingRetries = new Map();
-  function retrySearchOverlayPending(token) {
+  // 0.9.31：战壕里等链上确认的 Flap 营销币（hostFeeNeedsChainConfirm）同样补问，否则 ⏳ 要等下一条宿主推送。
+  const hostPendingRetries = new Map();
+  function retryHostEntryPending(token) {
     const tok = String(token || "").toLowerCase();
-    if (!tok || !searchOverlayModesTokens.has(tok)) return;
-    const n = (searchPendingRetries.get(tok) || 0) + 1;
+    if (!tok) return;
+    const search = searchOverlayModesTokens.has(tok);
+    if (!search && !hostFeeNeedsChainConfirm(modeCache.get(tok))) return;
+    const n = (hostPendingRetries.get(tok) || 0) + 1;
     if (n > GMGN_PENDING_RETRY_EARLY_MS.length) return;
-    searchPendingRetries.set(tok, n);
-    if (searchPendingRetries.size > 600) {
-      searchPendingRetries.delete(searchPendingRetries.keys().next().value);
+    hostPendingRetries.set(tok, n);
+    if (hostPendingRetries.size > 600) {
+      hostPendingRetries.delete(hostPendingRetries.keys().next().value);
     }
     window.setTimeout(() => {
-      if (!searchOverlayModesTokens.has(tok) || !tokenNeedsModesFetch(tok)) return;
-      queueSearchOverlayModes(tok);
+      if (!tokenNeedsModesFetch(tok)) return;
+      if (searchOverlayModesTokens.has(tok)) queueSearchOverlayModes(tok);
+      else if (!requestQueue.has(tok)) queueToken(tok, { forceModes: true });
     }, GMGN_PENDING_RETRY_EARLY_MS[n - 1]);
   }
 
@@ -10394,7 +10376,7 @@
   }
 
   // 必须等于 page-hook.js HOOK_VER（打包脚本会校验），否则每页都会重复注入 page-hook。
-  const PAGE_HOOK_VER = "291";
+  const PAGE_HOOK_VER = "292";
   const PAGE_HOOK_INJECT_LOCK_ATTR = "data-flap-page-hook-inject-at";
   let pageHookBgInjectSent = false;
 
@@ -16413,10 +16395,7 @@
     );
     pendingSet.forEach((t) => {
       if (!modeCache.has(t)) deferTokenRetry(t, "pending");
-      else {
-        retrySearchOverlayPending(t);
-        if (hostVerifyTries.has(t)) scheduleHostVerify(t);
-      }
+      else retryHostEntryPending(t);
     });
     missingSet.forEach((t) => {
       if (!modeCache.has(t) && !pendingSet.has(t)) deferTokenRetry(t, "missing");
@@ -21389,7 +21368,6 @@
         }
       } else {
         releaseQueuedTokenIfHostFeeReady(token);
-        if (hostZeroQuoteNeedsVerify(entry)) scheduleHostVerify(token);
       }
       confirmed.push([token, entry]);
       ingestFeeAndNotifyListHide(token, entry);
@@ -22968,7 +22946,9 @@
    * 改画 ⏳待加载。/modes 退避 / 冷却中（不会马上有结果）时仍画宿主的半截徽章。
    */
   function hostPartialAwaitingModes(entry, quoteSymbol, tok) {
-    if (!entry || !entry.source_host || quoteSymbol) return false;
+    if (!entry || !entry.source_host) return false;
+    // 0.9.31：底池名齐了也不先画宿主的 👨‍🍳（可能是漏标的金库），等链上确认。
+    if (quoteSymbol && !hostFeeNeedsChainConfirm(entry)) return false;
     if (entry.__pons_v2 === true || entry.__poolOnly === true) return false;
     if (isGeniusFeeEntry(entry, tok)) return false;
     if (hostFeeAllocationBps(entry) <= 0) return false;

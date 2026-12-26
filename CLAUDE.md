@@ -419,7 +419,7 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 
 | 站点 | 识别方式 |
 |------|----------|
-| Debot / Gungnir | 战壕 `[aria-label*="流动池"]` / `img[alt]`（如 `BNB 流动池`）；**搜索弹层不走 host-fee / tokenPair 快路径，只等 `/modes`**（GMGN 搜索 0.9.16 起相反：`search_v4` 的 `tax_allocation` 齐套就不打 `/modes`；0.9.29 起零地址底池 `0x0…0` 在搜索里按 BNB 算齐套（0.9.30 起战壕也一样，`hostZeroQuoteReady`；只认 GMGN），宿主没标金库但收款地址尾号 6666 的仍走 `/modes`，搜索的 `/modes` 走热通道不排在战壕主批后面）。已画出的非 BNB 底池不得被空 DOM 默认 BNB 回退 |
+| Debot / Gungnir | 战壕 `[aria-label*="流动池"]` / `img[alt]`（如 `BNB 流动池`）；**搜索弹层不走 host-fee / tokenPair 快路径，只等 `/modes`**（GMGN 搜索 0.9.16 起相反：`search_v4` 的 `tax_allocation` 齐套就不打 `/modes`；0.9.29 起零地址底池 `0x0…0` 在搜索里按 BNB 算齐套（0.9.30 起战壕也一样，`hostZeroQuoteReady`；只认 GMGN）；0.9.31 起 Flap 币宿主有营销份额或标了金库的一律等 `/modes`（`hostFeeNeedsChainConfirm`，宿主会漏标金库、拿不到金库发什么币），期间画 ⏳；搜索的 `/modes` 走热通道不排在战壕主批后面）。已画出的非 BNB 底池不得被空 DOM 默认 BNB 回退 |
 | GMGN RWA/美股 | `img[alt$=" quote icon"]` 或 `/static/quotes/{sym}.png` |
 | GMGN 特殊报价 | `data-icon` / `/static/icons/icon_usd1_*` 等 → `USD1` / `USDT` / `USDC` / `WETH`；Robinhood `icon_robinhoodeth` → `ETH` |
 | GMGN 默认 BNB 池 | **常无图标**（`quote_address=0x0`）；BSC 上无特殊报价时默认 `BNB` |

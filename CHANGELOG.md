@@ -2,6 +2,10 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.31**：准确优先 + 搜索结果多时漏徽章。
+  - **搜索漏徽章**（page-hook `collectBscTaxSearchTokens`）：原先收满 36 个税币就整段停，后面的币不收宿主数据。尾号 4444 只靠宿主数据画底池，于是 Horse 搜索（86 条）第 37 个税币之后的「哭哭马 `…d98c4444`」等一个徽章都没有。现在每条都收宿主数据，只给 `/modes` 预取的列表封顶 36。`HOOK_VER` / `PAGE_HOOK_VER` 292
+  - **Flap 营销 / 金库币不再只信宿主**（`hostFeeNeedsChainConfirm`，替代 0.9.29 的 6666 判断和 0.9.30 的后台核对）：Flap 币宿主有营销份额、或宿主标了金库，一律等 `/modes`，期间画 ⏳（`hostPartialAwaitingModes` 底池名齐了也画，最多 8s）。原因：452 枚样本里 53 枚「宿主营销、链上金库」，6 枚不是 6666（QLM `…62cb7777` 是 WBNB 底池，0.9.16 起一直被画成 👨‍🍳）；宿主标金库的拿不到金库发什么币（`🎁→USDT` / `→QQQB` / 📈篮子）和 🛡FAC。Four（ffff）没有金库、宿主口径与链上一致，Flap 纯分红 / 销毁 / 回流照旧直接画。等链上的币回 pending 时按 600/1400/2800ms 补问（`retryHostEntryPending`，战壕和搜索共用）
+  - js-mcp 验收：Horse 搜索「哭哭马」出 `🖐BNB`、QLM 出 `🎁→BNB 🛡FAC`；Horse / Turtle / Owl 搜索 127 枚、战壕 22 枚徽章与链上逐个一致（4444 只画底池、展示名截 6 字除外）；冷搜索首个徽章 0.2–1.1s、全部画完 2–4.9s（多出来的是等链上的营销币）；战壕新卡 ⏳ 约 1–2s
 - **0.9.30**：战壕也认零地址原生 BNB 池；后端新金库币查链从逐个 RPC 改成整批。
   - **插件**：0.9.29 的零地址判定（改名 `hostZeroQuoteReady`）挪进 `hostFeeCanSkipModes` 的宿主分支，战壕和搜索共用：GMGN 宿主、Flap/Four、非金库、不待查链、底池名是 BNB，且有营销份额时必须带收款地址（部分战壕推送不带，没法用 6666 排除金库），收款地址尾号 6666 的照旧 `/modes`。Debot 不放宽（没抽样核对）。js-mcp 战壕抽 37 条宿主数据：26 条零地址，9 条按新规则直接画，与链上 `/modes` 9/9 一致
   - **零地址快路径后台核对**（`hostZeroQuoteNeedsVerify` / `scheduleHostVerify`）：扩大到 452 枚样本后，「宿主只写营销、链上是金库」53 枚里 47 枚是 6666，另有 6 枚老金库不是（零地址 3 枚、WBNB 3 枚）。零地址快路径里有营销份额的币先按宿主画（不画 ⏳），再用 `wantRevalidate(tok,false)` 攒进普通批次问一次 `/modes`，回 pending 再问，最多 3 次；链上结果回来照常覆盖。WBNB 底池的老路径（0.9.16 起就信宿主）没加核对
