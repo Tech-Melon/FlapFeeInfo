@@ -2858,6 +2858,12 @@
   const facByToken = new Map();
   /** Worker 的 FAC 版本号；null = 还没拿到过（首个回包只记版本） */
   let facRev = null;
+  /** 后端事件表身份；变了 = 重建，rev 重新数 */
+  let facEpoch = "";
+  /** token → 作废时间（墓碑），合并写盘时压过更早的旧值 */
+  const facTombstones = new Map();
+  const FAC_TOUCH_MS = 24 * 60 * 60 * 1000;
+  const FAC_SAVE_DELAY_MS = 10 * 1000;
   let facStoreDirty = false;
   let facStoreTimer = 0;
   /** token → { n, next }：本标签页补问次数与下次可问时间 */
@@ -2889,13 +2895,29 @@
     if (!Number.isFinite(l)) return false;
     const prev = facByToken.get(tok);
     const f = String(factory || (prev && prev.f) || "").toLowerCase();
-    facByToken.delete(tok);
-    facByToken.set(tok, { l, f, at: Date.now() });
-    while (facByToken.size > FAC_MAX_TOKENS) facByToken.delete(facByToken.keys().next().value);
     facPending.delete(tok);
+    const now = Date.now();
+    // 值没变且记录不到 1 天：不刷新时间、不写盘（战壕每批都会回同样的值）。
+    if (prev && prev.l === l && prev.f === f && now - prev.at < FAC_TOUCH_MS) return false;
+    facByToken.delete(tok);
+    facByToken.set(tok, { l, f, at: now });
+    facTombstones.delete(tok);
+    while (facByToken.size > FAC_MAX_TOKENS) facByToken.delete(facByToken.keys().next().value);
     facStoreDirty = true;
     saveFacStoreSoon();
     return !prev || prev.l !== l;
+  }
+
+  /** 作废一条本地结果（写墓碑，别的标签页的旧值合并时不会把它写回来）。返回原来是否通过。 */
+  function facDrop(token) {
+    const tok = String(token || "").toLowerCase();
+    const prev = facByToken.get(tok);
+    facByToken.delete(tok);
+    facAskState.delete(tok);
+    facTombstones.set(tok, Date.now());
+    while (facTombstones.size > FAC_MAX_TOKENS) facTombstones.delete(facTombstones.keys().next().value);
+    facStoreDirty = true;
+    return Boolean(prev) && prev.l === FAC_PASS_LEVEL;
   }
 
   /** /modes 结果 → 本地 FAC。返回 true = 通过与否变了（要重画）。 */
@@ -2917,36 +2939,43 @@
     if (!data || typeof data !== "object") return touched;
     const rev = Number(data.fac_rev);
     if (!Number.isFinite(rev) || rev < 0) return touched;
-    if (data.fac_gap === true) {
-      // 断档（很久没开 / 后端重置）：未通过的结果作废，按门禁重新补问；通过的照旧（24h 软过期也会刷新）。
+    const epoch = typeof data.fac_epoch === "string" ? data.fac_epoch : "";
+    // 后端事件表重建（epoch 变了）：rev 从头数，旧版本号作废。
+    const reset = Boolean(epoch && facEpoch && epoch !== facEpoch);
+    if (data.fac_gap === true || reset) {
+      // 断档（很久没开）/ 重建：未通过的结果作废，按门禁重新补问；通过的照旧（24h 软过期也会刷新）。
       for (const [t, rec] of Array.from(facByToken)) {
-        if (rec.l !== FAC_PASS_LEVEL) facByToken.delete(t);
+        if (rec.l !== FAC_PASS_LEVEL) facDrop(t);
       }
       facAskState.clear();
-      facStoreDirty = true;
     }
-    if (Array.isArray(data.fac_items) && facRev != null) {
+    if (Array.isArray(data.fac_items) && facRev != null && !reset) {
       for (const it of data.fac_items) {
         if (!it || Number(it.rev) <= facRev) continue;
         const a = String(it.a || "").toLowerCase();
-        if (it.k === "t" && it.l != null) {
-          if (facSet(a, it.l, "")) touched.push(a);
-          facAskState.delete(a);
+        if (it.k === "t") {
+          if (it.l == null) {
+            // 后端没读到（重读失败 / 换了金库）：作废，下次看到时补问。
+            if (facDrop(a)) touched.push(a);
+          } else {
+            if (facSet(a, it.l, "")) touched.push(a);
+            facAskState.delete(a);
+          }
         } else if (it.k === "f") {
           // 工厂评级变了：这个工厂下的本地结果作废，下次看到时补问（Worker 会回源）。
           for (const [t, rec] of Array.from(facByToken)) {
-            if (rec.f && rec.f === a) {
-              if (rec.l === FAC_PASS_LEVEL) touched.push(t);
-              facByToken.delete(t);
-              facAskState.delete(t);
-            }
+            if (rec.f && rec.f === a && facDrop(t)) touched.push(t);
           }
-          facStoreDirty = true;
         }
       }
     }
-    if (facRev !== rev) {
+    // 版本号只增不减：Worker 各 isolate 的 config:fac 有 1–2 分钟不同步，会回比本地小的 rev。
+    if (facRev == null || reset || rev > facRev) {
       facRev = rev;
+      facStoreDirty = true;
+    }
+    if (epoch && epoch !== facEpoch) {
+      facEpoch = epoch;
       facStoreDirty = true;
     }
     saveFacStoreSoon();
@@ -2992,7 +3021,8 @@
     if (!entry || entry.is_vault !== true || isFeeLoadingEntry(entry)) return;
     if (entry.platform && entry.platform !== "flap") return;
     const st = facAskState.get(tok);
-    if (st && Date.now() < st.next) return;
+    // 问满 4 次（或链上不是金库）就不再登记；fac_items / fac_gap 会清掉记录重新开始。
+    if (st && (st.n >= FAC_ASK_DELAYS_MS.length || Date.now() < st.next)) return;
     const onPage = extractTokenFromUrl() === tok;
     if (!onPage && !(cardMarketCapUsd(card) >= FAC_MC_MIN_USD)) return;
     facPending.set(tok, Date.now());
@@ -3077,26 +3107,57 @@
         void chrome.runtime?.lastError;
         const rec = got && got[FAC_STORE_KEY];
         if (!rec || typeof rec !== "object") return;
-        const now = Date.now();
-        const rows = rec.t && typeof rec.t === "object" ? rec.t : {};
-        for (const [tok, row] of Object.entries(rows)) {
-          if (!Array.isArray(row) || facByToken.has(tok) || !/^0x[a-f0-9]{40}$/.test(tok)) continue;
-          const l = Number(row[0]);
-          const at = Number(row[2]) || 0;
-          const ttl = l === FAC_PASS_LEVEL ? FAC_PASS_TTL_MS : FAC_OTHER_TTL_MS;
-          if (!Number.isFinite(l) || now - at > ttl) continue;
-          facByToken.set(tok, { l, f: String(row[1] || ""), at });
-        }
+        const changed = facAdoptRows(rec.t);
         const rev = Number(rec.rev);
         if (facRev == null && Number.isFinite(rev) && rev >= 0) facRev = rev;
-        facRepaint(Object.keys(rows).filter((t) => facPassFor(t, modeCache.get(t))));
+        if (!facEpoch && typeof rec.epoch === "string") facEpoch = rec.epoch;
+        facRepaint(changed.filter((t) => facPassFor(t, modeCache.get(t))));
       });
     } catch (_err) {
       // 扩展重载中
     }
   }
 
-  /** 2s 合并写盘；和别的标签页写的合并（at 新的赢，rev 取大）。 */
+  function facRowTtl(row) {
+    return row[0] === FAC_PASS_LEVEL ? FAC_PASS_TTL_MS : FAC_OTHER_TTL_MS;
+  }
+
+  /**
+   * 别的标签页 / 上次会话写的行 → 内存：按 at 新的赢，墓碑（l=null）压过更早的值。
+   * 返回内存里变了的币。
+   */
+  function facAdoptRows(rows) {
+    const changed = [];
+    if (!rows || typeof rows !== "object") return changed;
+    const now = Date.now();
+    for (const [tok, row] of Object.entries(rows)) {
+      if (!Array.isArray(row) || !/^0x[a-f0-9]{40}$/.test(tok)) continue;
+      const at = Number(row[2]) || 0;
+      if (now - at > facRowTtl(row)) continue;
+      const mine = facByToken.get(tok);
+      const mineAt = Math.max(mine ? mine.at : 0, facTombstones.get(tok) || 0);
+      if (at <= mineAt) continue;
+      if (row[0] == null) {
+        if (mine) changed.push(tok);
+        facByToken.delete(tok);
+        facTombstones.set(tok, at);
+        continue;
+      }
+      const l = Number(row[0]);
+      if (!Number.isFinite(l)) continue;
+      if (!mine || mine.l !== l) changed.push(tok);
+      facByToken.delete(tok);
+      facByToken.set(tok, { l, f: String(row[1] || ""), at });
+      facTombstones.delete(tok);
+    }
+    while (facByToken.size > FAC_MAX_TOKENS) facByToken.delete(facByToken.keys().next().value);
+    return changed;
+  }
+
+  /**
+   * 10s 合并写盘，和别的标签页写的合并：每个币 at 新的赢（墓碑也是一行），
+   * 写回前把对方更新的行也收进内存。按 at 升序存（加载时 Map 顺序 = 先淘汰最旧的）。
+   */
   function saveFacStoreSoon() {
     if (facStoreTimer || !facStoreDirty) return;
     facStoreTimer = window.setTimeout(() => {
@@ -3108,27 +3169,32 @@
         chrome.storage.local.get(FAC_STORE_KEY, (got) => {
           void chrome.runtime?.lastError;
           const prev = got && got[FAC_STORE_KEY];
-          const now = Date.now();
-          const rows = {};
           const prevRows = prev && prev.t && typeof prev.t === "object" ? prev.t : {};
-          for (const [tok, row] of Object.entries(prevRows)) {
-            if (Array.isArray(row) && !facByToken.has(tok)) rows[tok] = row;
-          }
-          for (const [tok, rec] of facByToken) rows[tok] = [rec.l, rec.f, rec.at];
-          const list = Object.entries(rows)
-            .filter(([, r]) => now - (Number(r[2]) || 0) < FAC_PASS_TTL_MS)
-            .sort((a, b) => (Number(b[1][2]) || 0) - (Number(a[1][2]) || 0))
-            .slice(0, FAC_MAX_TOKENS);
+          facRepaint(facAdoptRows(prevRows).filter((t) => modeCache.has(t)));
+          const now = Date.now();
+          const rows = [];
+          for (const [tok, rec] of facByToken) rows.push([tok, [rec.l, rec.f, rec.at]]);
+          for (const [tok, at] of facTombstones) rows.push([tok, [null, "", at]]);
+          const list = rows
+            .filter(([, r]) => now - r[2] < facRowTtl(r))
+            .sort((a, b) => a[1][2] - b[1][2])
+            .slice(-FAC_MAX_TOKENS);
           const prevRev = Number(prev && prev.rev);
-          const rev = Math.max(facRev == null ? -1 : facRev, Number.isFinite(prevRev) ? prevRev : -1);
+          const sameEpoch = !prev || !prev.epoch || !facEpoch || prev.epoch === facEpoch;
+          const rev = sameEpoch
+            ? Math.max(facRev == null ? -1 : facRev, Number.isFinite(prevRev) ? prevRev : -1)
+            : facRev == null
+              ? -1
+              : facRev;
           const out = { t: Object.fromEntries(list) };
           if (rev >= 0) out.rev = rev;
+          if (facEpoch) out.epoch = facEpoch;
           chrome.storage.local.set({ [FAC_STORE_KEY]: out }, () => void chrome.runtime?.lastError);
         });
       } catch (_err) {
         // 扩展重载中
       }
-    }, 2000);
+    }, FAC_SAVE_DELAY_MS);
   }
 
   loadFacStore();

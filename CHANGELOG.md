@@ -7,7 +7,14 @@
   - **变更**：50 小时内单币审计 8 次、工厂登记 4 次。后端 `fac_watch.py` 用 NodeReal WSS 订阅 VaultPortal 的 `AuditReportSubmitted` / `TokenVaultRefreshed` / `FactoryAuditReportSubmitted` / `FlapTaxVaultFactoryRegistered`（按字节计费，每月约几千 CU；不订阅 newHeads），连上和每 10 分钟用 `eth_getLogs` 从游标补漏。事件写 SQLite `fac_events`（自增 rev），单币事件重读链上写回缓存，工厂事件把 SQLite 里同工厂的币整批重读；最近 200 条推给 Worker `/admin/fac-sync`（KV `config:fac`）
   - **Worker**：结果透传 `risk_level` / `vault_factory`（旧条目没有，不当 miss）。插件带 `fac_rev` 时回 `fac_rev`，落后则附 `fac_items` 增量，断档 `fac_gap`；缓存早于单币变更 → 用变更值覆盖；早于同工厂变更 → 软过期回源。`fac_need`（≤8，和 refresh 共用每 key 配额）让缺 `risk_level` 的旧金库条目不看年龄回源
   - **插件**：FAC 单独存 `flapFeeInfo.fac.v1`（通过 30 天、未通过 7 天，靠 `fac_rev` 推送失效，不按时间复查）。宿主数据齐套、不打 `/modes` 的金库币：尾号 7777 + 卡片市值 ≥ $8k（GMGN `[data-icon="MC"]` / `MC $…`；当前 K 线页的币不看市值）才补问，搭在已有批次里（每批 ≤8，额外的币只取 FAC、不进 modeCache / 重试）；1 分钟没有批次时每标签页单独发 1 批；没拿到最多再问 3 次（1m / 5m / 30m 退避），链上不是金库就不再问。徽章量宽只量带 FAC 的、读写分帧
-  - 复测（GMGN 战壕）：市值 $13K–$19K 的 6 枚金库币出 `🛡️FAC`，$2.5K 的不问；K 线页 `0x3e83…7777` 出 `🦋BNB | 🎁→BNB 🛡️FAC`
+  - **review 后修正**（发布前）：
+    - 多标签页写盘按每个币的 `at` 合并，作废写墓碑（别的标签页的旧值不会写回、不会盖掉新值）；值没变不写盘，间隔 10s；按 `at` 升序存，满了先淘汰最旧的
+    - 后端事件表带 `epoch`，插件只在 epoch 变了时清本地结果；`fac_rev` 只增不减（Worker 各 isolate 的 `config:fac` 有 1–2 分钟不同步，不再误判断档）
+    - Worker 对早于工厂 / 单币变更、正在回源的结果去掉 `risk_level` 再回，插件不会把旧评级当定案；单币变更没有 level（重读失败 / 换金库）也当失效回源
+    - 工厂变更不再在后端整批重读（可能上千枚 + 每枚读篮子），只记变更时间，被看到的币按 revalidate 回源；事件时间改用区块时间
+    - `fac_need` 单独一份每 key 配额，不挤占 refresh；问满 4 次真的不再登记
+    - `/admin/fac-sync` 改用独立 secret `FAC_SYNC_TOKEN`（后端 `FLAP_FEE_FAC_PUSH_TOKEN`），定长比较
+  - 复测（GMGN 战壕）：市值 $11K–$24K 的金库币出 `🛡️FAC`，$2.5K 的不补问；K 线页 `0x3e83…7777` 出 `🦋BNB | 🎁→BNB 🛡️FAC`；26 枚徽章 `feeSig` 与文字全部一致（不反复重挂）
 - **0.9.26**：弹窗「颜色主题」新增「代币名大写」开关（`flapFeeInfo.badgeUpper.v1`，默认关）。content 在 `<html>` 上切 `data-flap-badge-upper`，`style.css` 对 `.gmgn-fee-mode-icon` 用 `text-transform: uppercase`：只改显示，textContent / `feeSig` 不变，不触发重挂；改设置后已画的徽章立刻生效。js-mcp 实测：开 → `FXion` 显示为 `FXION`；关 → 立即恢复
 - **0.9.25**：适配 GMGN 战壕新税收分配格式（「按税收去向屏蔽」恢复生效）；战壕扫卡切片降卡顿。js-mcp 2026-12-22：
   - **原因**：战壕推送不再带 `tax_allocation`（短键 `s_tal`），改成 `tax_allocation_v2`（短键 `s_txa`）+ `token_feature_v2:true`；GMGN 前端 `token_feature_v2 ? OL(tax_allocation_v2) : tax_allocation`（chunk 257073，Worker 里 `"v1"` 协议会删 v2 字段）。v2 份额带 `_share` 后缀、数值是字符串（`marketing_share:"1"`、`holder_dividend_share`、`burn_share`、`add_liquidity_share`、`giggle/binance_charity_share`），收款方带 `role`（`platform_protocol` / `developer` / `vault`）、`display_type`（`protocol` / `dev` / `vault` / `wallet`）、`is_vault`、`vault_info.factory`，没有 `market_address` / `is_vault` / `vault_factory`。插件只读 `s_tal` / `tax_allocation`，拿不到分配 → `market_bps=0`、数据层不删卡；徽章靠 `/modes` 晚到还能画，但 GMGN 不做 DOM 隐藏，dev 币一直留在新创建列
