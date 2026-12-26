@@ -2,6 +2,11 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.28**：FAC 在战壕里更早出现，不用点进 K 线。用户反馈 `0xa0ac…7777`（💎95% + 🎁5%，建币时即 FAC，链上无单币审计事件）在战壕不显示、点进 K 线才出：
+  - 后端排查：这枚币 21:05 才第一次被查链（`risk_level=1`），之前没人发过 `/modes`。战壕宿主数据齐套走 `hostFeeCanSkipModes`，FAC 只能靠补问，而补问被两道门拦住：① 宿主条目 `is_vault=false`（推送没收款方，5% 金库份额标不出金库）② 徽章画好后稳定不重画，`noteFacCandidate` 只在 `renderMode` 里判断市值，币后来涨过 $8k 也不会再问。K 线页不看市值，所以点进去才出
+  - 补问门槛改成「可能是金库」：链上 `is_vault`，或宿主有营销 / 金库份额（链上回非金库后不再问）。`🛡️FAC` 显示只认链上 FAC 记录，不再要求宿主 `is_vault`
+  - 每 5s 扫一遍视口里还没 FAC 结论的 7777 徽章（≤40 个，只读 DOM），市值涨过 $8k 的补登记
+  - 第一次补问没拿到（Worker 旧副本回源中）20s 后再问（原 60s）
 - **0.9.27**：通过 Flap 安心认证（FAC）的金库币，徽章尾部加 `🛡️FAC`（放不下时只留 `🛡️`），悬浮窗加一行「🛡️ FAC 通过 Flap 安心认证」。三层一起改，部署顺序：后端 → Worker → 插件。js-mcp 2026-12-26：
   - **判定**：flap.sh taxinfo「通过FAC」= `VaultPortal(0x9049…4c06).tryGetVault(token).riskLevel == 1`（`LOW_RISK`），和 Helper `getTaxTokenInfoV2().vaultInfo.riskLevel` 同值，后端冷批本来就在读，零新增 RPC。认证按代币给（单币审计可覆盖工厂评级：工厂 0 / 4、币是 1 的都有）。Flap API `bnb.taxed.fun/v3/coin` 的 `isLowRisk` 和页面不一致（`0x6c63…7777` API false、页面通过），不用
   - **变更**：50 小时内单币审计 8 次、工厂登记 4 次。后端 `fac_watch.py` 用 NodeReal WSS 订阅 VaultPortal 的 `AuditReportSubmitted` / `TokenVaultRefreshed` / `FactoryAuditReportSubmitted` / `FlapTaxVaultFactoryRegistered`（按字节计费，每月约几千 CU；不订阅 newHeads），连上和每 10 分钟用 `eth_getLogs` 从游标补漏。事件写 SQLite `fac_events`（自增 rev），单币事件重读链上写回缓存，工厂事件把 SQLite 里同工厂的币整批重读；最近 200 条推给 Worker `/admin/fac-sync`（KV `config:fac`）

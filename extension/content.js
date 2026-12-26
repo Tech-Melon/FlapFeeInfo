@@ -2849,7 +2849,10 @@
   const FAC_NEED_PER_REQ = 8;
   const FAC_PENDING_MAX = 64;
   /** 同一币补问的退避：结果里还没有 risk_level（Worker 旧副本正在回源）时按这个节奏再问 */
-  const FAC_ASK_DELAYS_MS = [60 * 1000, 5 * 60 * 1000, 30 * 60 * 1000, 2 * 60 * 60 * 1000];
+  // 第一次多半是 Worker 旧副本没 risk_level、正在回源（约 1–3s），20s 后再问就有了。
+  const FAC_ASK_DELAYS_MS = [20 * 1000, 5 * 60 * 1000, 30 * 60 * 1000, 2 * 60 * 60 * 1000];
+  const FAC_SWEEP_MS = 5000;
+  const FAC_SWEEP_MAX = 40;
   const FAC_SOLO_GAP_MS = 60 * 1000;
   const FAC_SOLO_TICK_MS = 15 * 1000;
   const FAC_LABEL_FULL = "🛡️FAC";
@@ -2878,8 +2881,9 @@
 
   function facPassFor(token, entry) {
     const tok = String(token || "").toLowerCase();
-    if (!isFlapTaxToken(tok)) return false;
-    if (!entry || entry.is_vault !== true) return false;
+    if (!isFlapTaxToken(tok) || !entry) return false;
+    // FAC 记录只来自链上金库结果；宿主半包（WSS 新创建列没收款方）常把金库标成非金库，不以它为准。
+    if (!entry.source_host && entry.is_vault === false) return false;
     const rec = facByToken.get(tok);
     return Boolean(rec) && rec.l === FAC_PASS_LEVEL;
   }
@@ -3013,12 +3017,24 @@
     return NaN;
   }
 
+  /**
+   * 可能是金库：链上结果看 is_vault；宿主数据只要有非分红份额（营销 / 金库）就算。
+   * js-mcp 2026-12-26 `0xa0ac…7777`（💎95% + 🎁5%）：战壕推送没收款方，宿主 is_vault=false，
+   * 以前不补问，只有点进 K 线才出 FAC。链上回 is_vault=false 后不会再问。
+   */
+  function facMaybeVault(entry) {
+    if (!entry) return false;
+    if (entry.is_vault === true) return true;
+    if (!entry.source_host) return false;
+    return (Number(entry.market_bps) || 0) > 0 || (Number(entry.gift_bps) || 0) > 0;
+  }
+
   /** 画徽章时顺手判断：这枚金库币要不要补问 FAC（便宜的条件先判）。 */
   function noteFacCandidate(card, token, entry) {
     const tok = String(token || "").toLowerCase();
     if (!/^0x[a-f0-9]{36}7777$/.test(tok)) return;
     if (facByToken.has(tok) || facPending.has(tok)) return;
-    if (!entry || entry.is_vault !== true || isFeeLoadingEntry(entry)) return;
+    if (!facMaybeVault(entry) || isFeeLoadingEntry(entry)) return;
     if (entry.platform && entry.platform !== "flap") return;
     const st = facAskState.get(tok);
     // 问满 4 次（或链上不是金库）就不再登记；fac_items / fac_gap 会清掉记录重新开始。
@@ -3197,10 +3213,34 @@
     }, FAC_SAVE_DELAY_MS);
   }
 
+  /**
+   * 已画好的徽章不再走 renderMode：卡片市值后来涨过 $8k 也要补问。
+   * 每 5s 看一遍视口里还没 FAC 结论的 7777 徽章（≤40 个，只读 DOM，不量布局以外的东西）。
+   */
+  function sweepFacCandidates() {
+    if (!isTabVisible() || !isBadgeAccessAllowed()) return;
+    const icons = document.querySelectorAll(`[${ICON_DATA}="1"][data-fee-fac="0"]`);
+    const vh = window.innerHeight;
+    let seen = 0;
+    for (const icon of icons) {
+      if (seen >= FAC_SWEEP_MAX) break;
+      const tok = String(icon.dataset.feeToken || "").toLowerCase();
+      if (!/^0x[a-f0-9]{36}7777$/.test(tok) || facByToken.has(tok) || facPending.has(tok)) continue;
+      const r = icon.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > vh || r.width < 2) continue;
+      seen += 1;
+      const entry = modeCache.get(tok);
+      if (!entry) continue;
+      const card = icon.closest(`[${CARD_DATA}]`) || icon.parentElement;
+      noteFacCandidate(card, tok, entry);
+    }
+  }
+
   loadFacStore();
   window.setInterval(() => {
     void runFacSoloQuery();
   }, FAC_SOLO_TICK_MS);
+  window.setInterval(sweepFacCandidates, FAC_SWEEP_MS);
 
   /** 徽章放不下 🛡️FAC 就换成 🛡️：读写分帧，只量带 FAC 的徽章。 */
   const facMeasureQueue = new Set();
