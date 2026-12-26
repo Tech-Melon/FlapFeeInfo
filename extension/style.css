@@ -80,6 +80,16 @@
   padding: 0;
 }
 
+/* 0.9.27 FAC（通过 Flap 安心认证）：显示不下时 content 换成只有 🛡️ */
+.gmgn-fee-mode-icon__fac {
+  color: #b5f23d;
+  font-weight: 700;
+}
+
+.gmgn-fee-mode-icon--theme-light .gmgn-fee-mode-icon__fac {
+  color: #3d7a00;
+}
+
 .gmgn-fee-mode-icon--pool-tint .gmgn-fee-mode-icon__pool {
   color: var(--flap-pool-fg);
 }

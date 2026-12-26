@@ -59,7 +59,7 @@
                                                ▼
 Cloudflare Worker  cloudflare/worker.js   https://taxinfo.tech-melon.top（workers.dev 已关，2026-11-24）
     isolate 内存 → KV（FLAP_FEE_CACHE）→ miss：全 miss 时 wait_chain 直等；混批先回命中、waitUntil 后台补
-    路由：POST /modes · GET /health · POST /license/verify · POST /license/rebind · POST /admin/sync-license
+    路由：POST /modes · GET /health · POST /license/verify · POST /license/rebind · POST /admin/sync-license · POST /admin/fac-sync
     限流：MODE_RATE_LIMITER（每 IP 每 colo 100 次 / 10s）；REQUIRE_LICENSE（wrangler vars，现网 "1"）
     插件急停 / 限流：KV config:client 或 var CLIENT_THROTTLE → 503 service_paused / 回包 client（0.9.8）
                                                │ Bearer UPSTREAM_API_TOKEN（wrangler secret）
@@ -178,6 +178,7 @@ content 主流程：
 | `fee_mode_server.py` | HTTP、token 校验与限额（单批 200）、HTTP 并发槽、内存 LRU + SQLite、`wait_chain` 槽位、5s 响应缓存与同批合并、负缓存与 `recheck`、定期清理 |
 | `fee_mode.py` | 链上读取：`get_tax_allocations()` 整批（Flap Helper + Four + GeniusSnap 一次 Multicall3）、`build_allocation()` 分类与 label、符号解析、篮子金库成分 |
 | `GeniusSnap.sol` → `_genius_snap_bin.txt` | Genius 批量读取合约（只用于 state-override，不上链）。改 `.sol` 后跑 `python tools/compile_genius_snap.py` 重新生成 |
+| `fac_watch.py` | FAC（0.9.27）：WSS 订阅 VaultPortal 审计 / 工厂事件 + 每 10 分钟 `getLogs` 补漏 → 重读链写回缓存 → 推 Worker `/admin/fac-sync`。`/health` 的 `fac` 看连接、游标、rev、推送结果。`FLAP_FEE_FAC_WATCH=0` 关；`FLAP_FEE_BSC_WSS` 覆盖 WSS（默认由 NodeReal https 地址推出），没有 WSS 时每 60s 轮询 |
 | `env_loader.py` | 读 `.env` |
 | `flap-fee-info.service` / `flap-fee-info-watchdog.*` | systemd 主服务与每 30s 健康检查 |
 | `nginx-*.conf` / `deploy-hk0.md` | 反代与部署说明 |
@@ -374,6 +375,8 @@ Flap 命名基金（`isVault=false`，收款地址在 v1 `marketingWallet`、v2 
   "invalid": []
 }
 ```
+
+FAC（0.9.27）：Flap 金库币结果多带 `risk_level`（`1` = 通过 Flap 安心认证，= taxinfo「通过FAC」）和 `vault_factory`；非金库没有这两个键。三层都不把缺这两个键的旧条目当 miss。插件请求带 `fac_rev`（首次 `null`）/ `fac_need`（≤8），回包多 `fac_rev`、`fac_items[{rev,k:"t"|"f",a,l}]`、`fac_gap`。细节见 CHANGELOG 0.9.27。
 
 缓存：
 

@@ -2568,7 +2568,8 @@
       creatorOther: "创作者（非发币人地址）",
       platformInclCreator: "平台（含创作者份额，Dev 不拿税）",
       flapPlatform: "Flap 平台",
-      thirdPartyTool: "第三方工具"
+      thirdPartyTool: "第三方工具",
+      facPass: "通过 Flap 安心认证"
     },
     en: {
       taxAlloc: "Tax allocation",
@@ -2590,7 +2591,8 @@
       creatorOther: "Creator (not the launcher)",
       platformInclCreator: "Platform (incl. creator share, no Dev tax)",
       flapPlatform: "Flap Platform",
-      thirdPartyTool: "Third-party tool"
+      thirdPartyTool: "Third-party tool",
+      facPass: "Passed Flap Assurance Check"
     }
   };
 
@@ -2832,6 +2834,348 @@
   }
 
   if (siteStrategy.name === "gmgn") loadFlapCutStore();
+
+  // ---- 0.9.27 FAC（Flap Assurance Check，taxinfo「通过FAC」= 金库 riskLevel == 1）----
+  // 数据只来自 /modes：结果带 risk_level（Flap 金库币）。变更靠后端订阅 VaultPortal 事件 →
+  // Worker 回包 fac_rev / fac_items 增量推下来，所以本地结果（通过 / 未通过）都可以长期缓存，
+  // 不按币定时复查。宿主数据齐套、不打 /modes 的金库币：尾号 7777 + 市值 ≥ $8k 才补问一次，
+  // 搭在已有 /modes 批次里（每批 ≤8 个）；1 分钟没有批次时每标签页单独发 1 批（≤8 个）。
+  const FAC_STORE_KEY = "flapFeeInfo.fac.v1";
+  const FAC_PASS_LEVEL = 1;
+  const FAC_MAX_TOKENS = 3000;
+  const FAC_PASS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const FAC_OTHER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const FAC_MC_MIN_USD = 8000;
+  const FAC_NEED_PER_REQ = 8;
+  const FAC_PENDING_MAX = 64;
+  /** 同一币补问的退避：结果里还没有 risk_level（Worker 旧副本正在回源）时按这个节奏再问 */
+  const FAC_ASK_DELAYS_MS = [60 * 1000, 5 * 60 * 1000, 30 * 60 * 1000, 2 * 60 * 60 * 1000];
+  const FAC_SOLO_GAP_MS = 60 * 1000;
+  const FAC_SOLO_TICK_MS = 15 * 1000;
+  const FAC_LABEL_FULL = "🛡️FAC";
+  const FAC_LABEL_COMPACT = "🛡️";
+  /** token → { l: riskLevel, f: vaultFactory, at } */
+  const facByToken = new Map();
+  /** Worker 的 FAC 版本号；null = 还没拿到过（首个回包只记版本） */
+  let facRev = null;
+  let facStoreDirty = false;
+  let facStoreTimer = 0;
+  /** token → { n, next }：本标签页补问次数与下次可问时间 */
+  const facAskState = new Map();
+  /** 等着补问的币（插入顺序 = 先来先问） */
+  const facPending = new Map();
+  /** 徽章放不下 🛡️FAC、已换成 🛡️ 的币（本标签页内不再换回） */
+  const facCompactTokens = new Set();
+  let facSoloInflight = false;
+  const FAC_MC_RE = /(?:MC|市值)\s*[:：]?\s*\$\s*([\d.,]+)\s*([KMB万亿])?/i;
+  const FAC_MC_MULT = { K: 1e3, M: 1e6, B: 1e9, 万: 1e4, 亿: 1e8 };
+
+  function facPassFor(token, entry) {
+    const tok = String(token || "").toLowerCase();
+    if (!isFlapTaxToken(tok)) return false;
+    if (!entry || entry.is_vault !== true) return false;
+    const rec = facByToken.get(tok);
+    return Boolean(rec) && rec.l === FAC_PASS_LEVEL;
+  }
+
+  function facLabelFor(token) {
+    return facCompactTokens.has(String(token || "").toLowerCase()) ? FAC_LABEL_COMPACT : FAC_LABEL_FULL;
+  }
+
+  function facSet(token, level, factory) {
+    const tok = String(token || "").toLowerCase();
+    if (!/^0x[a-f0-9]{40}$/.test(tok)) return false;
+    const l = Number(level);
+    if (!Number.isFinite(l)) return false;
+    const prev = facByToken.get(tok);
+    const f = String(factory || (prev && prev.f) || "").toLowerCase();
+    facByToken.delete(tok);
+    facByToken.set(tok, { l, f, at: Date.now() });
+    while (facByToken.size > FAC_MAX_TOKENS) facByToken.delete(facByToken.keys().next().value);
+    facPending.delete(tok);
+    facStoreDirty = true;
+    saveFacStoreSoon();
+    return !prev || prev.l !== l;
+  }
+
+  /** /modes 结果 → 本地 FAC。返回 true = 通过与否变了（要重画）。 */
+  function noteFacFromResult(token, result) {
+    if (result && result.is_vault === false) {
+      // 链上不是金库：FAC 无从谈起，别再补问。
+      const tok = String(token || "").toLowerCase();
+      facPending.delete(tok);
+      if (facAskState.has(tok)) facAskState.set(tok, { n: FAC_ASK_DELAYS_MS.length, next: Infinity });
+      return false;
+    }
+    if (!result || result.is_vault !== true || !("risk_level" in result)) return false;
+    return facSet(token, result.risk_level, result.vault_factory);
+  }
+
+  /** 回包里的 fac_rev / fac_items / fac_gap。返回要重画的币。 */
+  function applyFacResponse(data) {
+    const touched = [];
+    if (!data || typeof data !== "object") return touched;
+    const rev = Number(data.fac_rev);
+    if (!Number.isFinite(rev) || rev < 0) return touched;
+    if (data.fac_gap === true) {
+      // 断档（很久没开 / 后端重置）：未通过的结果作废，按门禁重新补问；通过的照旧（24h 软过期也会刷新）。
+      for (const [t, rec] of Array.from(facByToken)) {
+        if (rec.l !== FAC_PASS_LEVEL) facByToken.delete(t);
+      }
+      facAskState.clear();
+      facStoreDirty = true;
+    }
+    if (Array.isArray(data.fac_items) && facRev != null) {
+      for (const it of data.fac_items) {
+        if (!it || Number(it.rev) <= facRev) continue;
+        const a = String(it.a || "").toLowerCase();
+        if (it.k === "t" && it.l != null) {
+          if (facSet(a, it.l, "")) touched.push(a);
+          facAskState.delete(a);
+        } else if (it.k === "f") {
+          // 工厂评级变了：这个工厂下的本地结果作废，下次看到时补问（Worker 会回源）。
+          for (const [t, rec] of Array.from(facByToken)) {
+            if (rec.f && rec.f === a) {
+              if (rec.l === FAC_PASS_LEVEL) touched.push(t);
+              facByToken.delete(t);
+              facAskState.delete(t);
+            }
+          }
+          facStoreDirty = true;
+        }
+      }
+    }
+    if (facRev !== rev) {
+      facRev = rev;
+      facStoreDirty = true;
+    }
+    saveFacStoreSoon();
+    return touched;
+  }
+
+  function facRepaint(tokens) {
+    for (const t of tokens || []) {
+      const entry = modeCache.get(t) || resolveEntry(t);
+      if (!entry) continue;
+      try {
+        applyModeToKnownCards(t, entry);
+      } catch (_err) {
+        // ignore
+      }
+    }
+  }
+
+  /** 卡片文字里的市值（GMGN「MC $191.1K」/ Debot「市值 $12K」）。读不到返回 NaN。 */
+  function cardMarketCapUsd(card) {
+    let el = card instanceof HTMLElement ? card : null;
+    for (let d = 0; d < 3 && el; d += 1, el = el.parentElement) {
+      // GMGN 战壕新布局：「MC」是 CSS 前缀图标，文字只有「$2.5K」（js-mcp 2026-12-26，data-icon="MC"）
+      const mcEl = el.querySelector('[data-icon="MC"]');
+      // 往上找最多 2 层，文字超过 600 字多半已经是整列（会读到别的卡的市值）。
+      if (d > 0 && (el.textContent || "").length > 600) break;
+      const text = mcEl ? `MC ${mcEl.textContent || ""}` : el.textContent || "";
+      const m = FAC_MC_RE.exec(text);
+      if (m) {
+        const n = Number(String(m[1]).replace(/,/g, ""));
+        const unit = m[2] ? FAC_MC_MULT[String(m[2]).toUpperCase()] || FAC_MC_MULT[m[2]] || 1 : 1;
+        return Number.isFinite(n) ? n * unit : NaN;
+      }
+    }
+    return NaN;
+  }
+
+  /** 画徽章时顺手判断：这枚金库币要不要补问 FAC（便宜的条件先判）。 */
+  function noteFacCandidate(card, token, entry) {
+    const tok = String(token || "").toLowerCase();
+    if (!/^0x[a-f0-9]{36}7777$/.test(tok)) return;
+    if (facByToken.has(tok) || facPending.has(tok)) return;
+    if (!entry || entry.is_vault !== true || isFeeLoadingEntry(entry)) return;
+    if (entry.platform && entry.platform !== "flap") return;
+    const st = facAskState.get(tok);
+    if (st && Date.now() < st.next) return;
+    const onPage = extractTokenFromUrl() === tok;
+    if (!onPage && !(cardMarketCapUsd(card) >= FAC_MC_MIN_USD)) return;
+    facPending.set(tok, Date.now());
+    while (facPending.size > FAC_PENDING_MAX) facPending.delete(facPending.keys().next().value);
+  }
+
+  function facMarkAsked(tok) {
+    const prev = facAskState.get(tok);
+    const n = (prev ? prev.n : 0) + 1;
+    const delay = FAC_ASK_DELAYS_MS[Math.min(n - 1, FAC_ASK_DELAYS_MS.length - 1)];
+    facAskState.delete(tok);
+    facAskState.set(tok, { n, next: Date.now() + delay });
+    while (facAskState.size > 2000) facAskState.delete(facAskState.keys().next().value);
+    facPending.delete(tok);
+  }
+
+  /**
+   * 本批 /modes 顺带的 FAC 补问：本批里已有的待问币 + 不超过批上限的额外币，合计 ≤8。
+   * extras 只为拿 risk_level（回包不进 modeCache、不进重试）。
+   */
+  /**
+   * 该问的币：新登记的 + 问过但回包还没有 risk_level、退避已到的（最多问 4 次）。
+   * 后者不依赖重画（稳定的徽章不会再走 renderMode）。
+   */
+  function facCandidates() {
+    const out = Array.from(facPending.keys());
+    if (!facAskState.size) return out;
+    const now = Date.now();
+    for (const [t, st] of facAskState) {
+      if (out.length >= 32) break;
+      if (st.n >= FAC_ASK_DELAYS_MS.length || now < st.next) continue;
+      if (facByToken.has(t) || facPending.has(t)) continue;
+      out.push(t);
+    }
+    return out;
+  }
+
+  function takeFacNeedForSend(tokens) {
+    const cands = facCandidates();
+    if (!cands.length) return { need: [], extras: [] };
+    const candSet = new Set(cands);
+    const inBatch = new Set(tokens);
+    const cap = serverMaxBatch > 0 ? serverMaxBatch : MAX_BATCH_TOKENS;
+    const need = [];
+    const extras = [];
+    for (const t of tokens) {
+      if (need.length >= FAC_NEED_PER_REQ) break;
+      if (candSet.has(t)) need.push(t);
+    }
+    for (const t of cands) {
+      if (need.length >= FAC_NEED_PER_REQ || tokens.length + extras.length >= cap) break;
+      if (inBatch.has(t)) continue;
+      need.push(t);
+      extras.push(t);
+    }
+    for (const t of need) facMarkAsked(t);
+    return { need, extras };
+  }
+
+  /** 1 分钟没有 /modes 批次时，单独补问一批（≤8 个）。 */
+  async function runFacSoloQuery() {
+    if (facSoloInflight || (!facPending.size && !facAskState.size)) return;
+    if (!isExtensionContextValid() || !isTabVisible() || !isBadgeAccessAllowed()) return;
+    if (serverThrottleWaitMs() > 0 || Date.now() - lastModesSentAt < FAC_SOLO_GAP_MS) return;
+    const tokens = facCandidates().slice(0, FAC_NEED_PER_REQ);
+    if (!tokens.length) return;
+    for (const t of tokens) facMarkAsked(t);
+    facSoloInflight = true;
+    try {
+      const data = await queryModes(tokens, null, { facOnly: true });
+      processModesResponse([], data, "fac");
+    } catch (_err) {
+      // 退避已记在 facAskState；不影响主批次
+    } finally {
+      facSoloInflight = false;
+    }
+  }
+
+  function loadFacStore() {
+    try {
+      chrome.storage.local.get(FAC_STORE_KEY, (got) => {
+        void chrome.runtime?.lastError;
+        const rec = got && got[FAC_STORE_KEY];
+        if (!rec || typeof rec !== "object") return;
+        const now = Date.now();
+        const rows = rec.t && typeof rec.t === "object" ? rec.t : {};
+        for (const [tok, row] of Object.entries(rows)) {
+          if (!Array.isArray(row) || facByToken.has(tok) || !/^0x[a-f0-9]{40}$/.test(tok)) continue;
+          const l = Number(row[0]);
+          const at = Number(row[2]) || 0;
+          const ttl = l === FAC_PASS_LEVEL ? FAC_PASS_TTL_MS : FAC_OTHER_TTL_MS;
+          if (!Number.isFinite(l) || now - at > ttl) continue;
+          facByToken.set(tok, { l, f: String(row[1] || ""), at });
+        }
+        const rev = Number(rec.rev);
+        if (facRev == null && Number.isFinite(rev) && rev >= 0) facRev = rev;
+        facRepaint(Object.keys(rows).filter((t) => facPassFor(t, modeCache.get(t))));
+      });
+    } catch (_err) {
+      // 扩展重载中
+    }
+  }
+
+  /** 2s 合并写盘；和别的标签页写的合并（at 新的赢，rev 取大）。 */
+  function saveFacStoreSoon() {
+    if (facStoreTimer || !facStoreDirty) return;
+    facStoreTimer = window.setTimeout(() => {
+      facStoreTimer = 0;
+      if (!facStoreDirty) return;
+      facStoreDirty = false;
+      try {
+        if (!isExtensionContextValid() || !chrome.storage?.local) return;
+        chrome.storage.local.get(FAC_STORE_KEY, (got) => {
+          void chrome.runtime?.lastError;
+          const prev = got && got[FAC_STORE_KEY];
+          const now = Date.now();
+          const rows = {};
+          const prevRows = prev && prev.t && typeof prev.t === "object" ? prev.t : {};
+          for (const [tok, row] of Object.entries(prevRows)) {
+            if (Array.isArray(row) && !facByToken.has(tok)) rows[tok] = row;
+          }
+          for (const [tok, rec] of facByToken) rows[tok] = [rec.l, rec.f, rec.at];
+          const list = Object.entries(rows)
+            .filter(([, r]) => now - (Number(r[2]) || 0) < FAC_PASS_TTL_MS)
+            .sort((a, b) => (Number(b[1][2]) || 0) - (Number(a[1][2]) || 0))
+            .slice(0, FAC_MAX_TOKENS);
+          const prevRev = Number(prev && prev.rev);
+          const rev = Math.max(facRev == null ? -1 : facRev, Number.isFinite(prevRev) ? prevRev : -1);
+          const out = { t: Object.fromEntries(list) };
+          if (rev >= 0) out.rev = rev;
+          chrome.storage.local.set({ [FAC_STORE_KEY]: out }, () => void chrome.runtime?.lastError);
+        });
+      } catch (_err) {
+        // 扩展重载中
+      }
+    }, 2000);
+  }
+
+  loadFacStore();
+  window.setInterval(() => {
+    void runFacSoloQuery();
+  }, FAC_SOLO_TICK_MS);
+
+  /** 徽章放不下 🛡️FAC 就换成 🛡️：读写分帧，只量带 FAC 的徽章。 */
+  const facMeasureQueue = new Set();
+  let facMeasureRaf = 0;
+  function queueFacMeasure(icon) {
+    facMeasureQueue.add(icon);
+    if (facMeasureRaf) return;
+    facMeasureRaf = window.requestAnimationFrame(() => {
+      facMeasureRaf = 0;
+      const icons = Array.from(facMeasureQueue);
+      facMeasureQueue.clear();
+      const compact = [];
+      for (const icon of icons) {
+        if (!(icon instanceof HTMLElement) || !document.contains(icon)) continue;
+        const facEl = icon.querySelector(".gmgn-fee-mode-icon__fac");
+        if (!facEl || facEl.textContent !== FAC_LABEL_FULL) continue;
+        const r = icon.getBoundingClientRect();
+        if (r.width < 2) continue;
+        if (r.right > facClipRight(icon) - 1) compact.push([icon, facEl]);
+      }
+      for (const [icon, facEl] of compact) {
+        facEl.textContent = FAC_LABEL_COMPACT;
+        const tok = String(icon.dataset.feeToken || "").toLowerCase();
+        if (tok) facCompactTokens.add(tok);
+        const sig = String(icon.dataset.feeSig || "");
+        if (sig.endsWith(FAC_LABEL_FULL)) {
+          icon.dataset.feeSig = sig.slice(0, -FAC_LABEL_FULL.length) + FAC_LABEL_COMPACT;
+        }
+      }
+    });
+  }
+
+  /** 徽章右边能到哪：最近一个会裁剪的祖先（overflow 不是 visible），没有就是视口。 */
+  function facClipRight(icon) {
+    let n = icon.parentElement;
+    for (let d = 0; d < 10 && n && n !== document.body; d += 1, n = n.parentElement) {
+      const cs = window.getComputedStyle(n);
+      if (cs.overflowX !== "visible") return n.getBoundingClientRect().right;
+    }
+    return window.innerWidth;
+  }
 
   async function probeFlapPlatformCut(token, anchor) {
     if (siteStrategy.name !== "gmgn") return;
@@ -15657,12 +16001,17 @@
       upstreamError: data.upstream_error || null
     });
     const confirmed = [];
+    // 0.9.27 FAC：搭车补问的币只取 risk_level，不进 modeCache / 重试。
+    const facOnly = data.__facOnly instanceof Set ? data.__facOnly : null;
+    const facTouched = applyFacResponse(data);
     const revalidatingSet = new Set(
       (Array.isArray(data.revalidating) ? data.revalidating : []).map((t) => String(t).toLowerCase())
     );
     const checkedNow = Date.now();
     Object.entries(data.results || {}).forEach(([rawToken, result]) => {
       const token = String(rawToken).toLowerCase();
+      if (noteFacFromResult(token, result)) facTouched.push(token);
+      if (facOnly && facOnly.has(token)) return;
       if (geniusRecvAnswered.size > 5000) geniusRecvAnswered.clear();
       geniusRecvAnswered.add(token);
       if (
@@ -15845,14 +16194,21 @@
         }
       }
     }
+    if (facTouched.length) {
+      const painted = new Set(confirmed.map(([t]) => t));
+      facRepaint(facTouched.filter((t) => !painted.has(t)));
+    }
+    const notFacOnly = (t) => !(facOnly && facOnly.has(String(t).toLowerCase()));
     // 0.9.22：Worker 先回了旧副本、正在后台回源的币，20s 后补问一次拿新值。
-    scheduleRevalidateFollowUps(data.revalidating);
+    scheduleRevalidateFollowUps(
+      Array.isArray(data.revalidating) ? data.revalidating.filter(notFacOnly) : data.revalidating
+    );
     // Soft-miss：CF 先回缓存，miss 后台填 → pending 需更快重试；true missing 略缓。
     const pendingSet = new Set(
-      (data.pending || []).map((t) => String(t).toLowerCase())
+      (data.pending || []).filter(notFacOnly).map((t) => String(t).toLowerCase())
     );
     const missingSet = new Set(
-      (data.missing || []).map((t) => String(t).toLowerCase())
+      (data.missing || []).filter(notFacOnly).map((t) => String(t).toLowerCase())
     );
     pendingSet.forEach((t) => {
       if (!modeCache.has(t)) deferTokenRetry(t, "pending");
@@ -16119,7 +16475,7 @@
     }
   }
 
-  async function queryModes(tokens, externalSignal) {
+  async function queryModes(tokens, externalSignal, opts = {}) {
     if (!isExtensionContextValid()) {
       throw new Error("Extension context invalidated");
     }
@@ -16155,9 +16511,16 @@
       // 0.9.12：CORS 简单请求（text/plain、不带 Authorization / X-Flap-Device-Id），
       // 浏览器不再每次先发 OPTIONS 预检，Worker 请求量减半。key 放 body；
       // URL 的 lic=1 只是给 Cloudflare WAF 规则看的标记（无 key 的请求可在 Worker 之前拦掉）。
-      const refresh = takeRevalidateForSend(tokens);
+      const refresh = opts.facOnly ? [] : takeRevalidateForSend(tokens);
+      // 0.9.27 FAC：搭车补问（extras 只拿 risk_level）；facOnly = 单独的补问批。
+      const facSend = opts.facOnly
+        ? { need: tokens.slice(0, FAC_NEED_PER_REQ), extras: tokens.slice() }
+        : takeFacNeedForSend(tokens);
+      const sendTokens = opts.facOnly ? tokens : tokens.concat(facSend.extras);
       const body = {
-        tokens,
+        tokens: sendTokens,
+        // null = 首次，只要版本号；之后带上次的，Worker 回增量
+        fac_rev: facRev,
         platforms: Object.fromEntries(
           tokens.filter((t) => isGeniusFunToken(t)).map((t) => [t, "geniusfun"])
         ),
@@ -16167,6 +16530,7 @@
       };
       // 0.9.22：宿主和链上缓存对不上的币（每批最多 8 个，Worker 也会再限）
       if (refresh.length) body.refresh = refresh.slice(0, 8);
+      if (facSend.need.length) body.fac_need = facSend.need;
       if (licenseAccessKey) {
         body.license_key = licenseAccessKey;
         if (licenseDeviceId) body.device_id = licenseDeviceId;
@@ -16217,6 +16581,9 @@
         throw err;
       }
       noteServerClientConfig(data.client);
+      if (facSend.extras.length) {
+        Object.defineProperty(data, "__facOnly", { value: new Set(facSend.extras), enumerable: false });
+      }
       return data;
     } catch (error) {
       // Badge lookup is optional. The batch owner applies quiet backoff; never surface an
@@ -22229,6 +22596,9 @@
     let label = "";
     if (poolPart && feePart) label = `${poolPart} | ${feePart}`;
     else label = poolPart || feePart;
+    // 0.9.27：通过 Flap 安心认证的金库币，徽章尾部加 🛡️FAC（放不下时 🛡️）。
+    const facPart = label && facPassFor(token, entry) ? facLabelFor(token) : "";
+    if (facPart) label = `${label} ${facPart}`;
     const divSymbols = collectDivStyleSymbols(entry);
     const divStyle = findDivStyle(divSymbols, quoteSymbol);
     const tint = resolveBadgeTint(quoteSymbol, poolStyle, divStyle, divSymbols);
@@ -22236,6 +22606,7 @@
       label,
       poolPart,
       feePart,
+      facPart,
       poolColor: tint.poolColor,
       divColor: tint.divColor,
       borderColor: tint.borderColor
@@ -22486,6 +22857,8 @@
     ) {
       colorClass = "hybrid";
     }
+    // K 线顶栏 / 弹层不一定走 renderMode：当前页就是这枚币时不看市值，也登记补问。
+    noteFacCandidate(null, tok, entry);
     const parts = buildDisplayParts(entry, quoteSymbol, tok);
     const label = parts.label;
     const basketAssets = getBasketAssetsForDisplay(entry);
@@ -22533,6 +22906,7 @@
       .filter(Boolean)
       .join(" ");
     const tipModel = buildTipModel(entry, quoteSymbol, label, tok);
+    tipModel.fac = Boolean(parts.facPart);
     // Legacy plain title kept for rare code paths; UI uses custom tooltip.
     const title = tipModel.titleLines.join("\n");
     const awaitChain =
@@ -22550,6 +22924,7 @@
       basketPair,
       poolPart: parts.poolPart,
       feePart: parts.feePart,
+      facPart: parts.facPart,
       poolColor,
       divColor,
       borderColor,
@@ -22692,6 +23067,7 @@
     }
 
     appendTipKv(root, tipT("buySell"), `${model.buyTax} / ${model.sellTax}`);
+    if (model.fac) appendTipKv(root, "🛡️ FAC", tipT("facPass"));
 
     if (model.basket && model.basket.length) {
       const sec = document.createElement("div");
@@ -23118,9 +23494,23 @@
     } else {
       const feeEl = document.createElement("span");
       feeEl.className = "gmgn-fee-mode-icon__fee";
-      fillBadgeLabelText(feeEl, label || "", presentation.basketPair || null);
+      fillBadgeLabelText(
+        feeEl,
+        presentation.facPart ? feePart || "" : label || "",
+        presentation.basketPair || null
+      );
       textEl.appendChild(feeEl);
     }
+    // textEl.textContent 必须等于 label（feeSig / 稳定判断都比这个）。
+    const facPart = presentation.facPart || "";
+    if (facPart) {
+      const facEl = document.createElement("span");
+      facEl.className = "gmgn-fee-mode-icon__fac";
+      facEl.textContent = facPart;
+      textEl.append(document.createTextNode(" "), facEl);
+      if (facPart === FAC_LABEL_FULL) queueFacMeasure(icon);
+    }
+    icon.dataset.feeFac = facPart ? "1" : "0";
     icon.appendChild(textEl);
     if ((basketCount || 0) >= 3) {
       const countEl = document.createElement("span");
@@ -23258,6 +23648,7 @@
       : resolveQuoteSymbol(card, entry);
     const presentation = computeBadgePresentation(entry, quoteSymbol, tok);
     const { label } = presentation;
+    if (!presentation.isLoading) noteFacCandidate(card, tok, entry);
     const pos = getActiveBadgePosition(card);
     const wantMode = pos.enabled ? "absolute" : "default";
 
