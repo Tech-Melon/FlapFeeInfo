@@ -1573,6 +1573,7 @@
     incompleteModesTimers.clear();
     modeCache.clear();
     abortActiveRequest(reason || "license");
+    closeFacWs(reason || "license");
     if (batchTimer) {
       window.clearTimeout(batchTimer);
       batchTimer = null;
@@ -1709,6 +1710,7 @@
         } else if (!wasAllowed && nowAllowed) {
           if (requestQueue.size > 0) scheduleBatchFlush({ immediate: true });
           scheduleScan(200, { force: false, immediate: false });
+          connectFacWs("license-ok");
         }
         debugInfo("license:gate", {
           reason,
@@ -3243,18 +3245,238 @@
     try {
       chrome.storage.local.get(FAC_STORE_KEY, (got) => {
         void chrome.runtime?.lastError;
-        const rec = got && got[FAC_STORE_KEY];
-        if (!rec || typeof rec !== "object") return;
-        const changed = facAdoptRows(rec.t);
-        const rev = Number(rec.rev);
-        if (facRev == null && Number.isFinite(rev) && rev >= 0) facRev = rev;
-        if (!facEpoch && typeof rec.epoch === "string") facEpoch = rec.epoch;
-        facRepaint(changed.filter((t) => facPassFor(t, modeCache.get(t))));
+        // 0.9.35：本地 rev 读完再连下发通道（先连会拿到最新 rev、漏掉中间的变更）。
+        try {
+          const rec = got && got[FAC_STORE_KEY];
+          if (!rec || typeof rec !== "object") return;
+          const changed = facAdoptRows(rec.t);
+          const rev = Number(rec.rev);
+          if (facRev == null && Number.isFinite(rev) && rev >= 0) facRev = rev;
+          if (!facEpoch && typeof rec.epoch === "string") facEpoch = rec.epoch;
+          facRepaint(changed.filter((t) => facPassFor(t, modeCache.get(t))));
+        } finally {
+          markFacStoreReady();
+        }
       });
     } catch (_err) {
       // 扩展重载中
+      markFacStoreReady();
     }
   }
+
+  /**
+   * 0.9.35 FAC 实时下发：Worker /fac/ws（Durable Object FacHub，Hibernation WebSocket）。
+   * 后端订阅到 VaultPortal 审计事件 → /admin/fac-sync → FacHub 广播 {t:"fac", fac_rev, fac_items}，
+   * 走现有 applyFacResponse / facRepaint。不轮询：连上时按本地 fac_rev 补发增量，之后只收推送。
+   * 只在切回标签页 / 网络恢复时发一次 "ping"（DO auto-response 回 "pong"，不唤醒 DO），
+   * 5s 没回就当僵尸连接重连。标签页隐藏 5 分钟断开，回来再连（补发漏掉的）。
+   * 握手失败（老版本 426 / 授权 401 / 网络）浏览器都只给 1006，统一按退避重连。
+   * 调试：<html data-flap-fac-ws="connecting|open|closed|off" data-flap-fac-rev>。
+   */
+  const FAC_WS_PATH = "/fac/ws";
+  const FAC_WS_PROTOCOL = "flapfac.v1";
+  const FAC_WS_RETRY_MS = [2000, 5000, 15000, 60000, 5 * 60 * 1000];
+  const FAC_WS_HIDDEN_CLOSE_MS = 5 * 60 * 1000;
+  const FAC_WS_PONG_TIMEOUT_MS = 5000;
+  const FAC_WS_TOKEN_RE = /^[A-Za-z0-9._~-]{1,128}$/;
+  let facStoreReady = false;
+  let facWs = null;
+  let facWsRetryN = 0;
+  let facWsRetryTimer = 0;
+  let facWsHiddenTimer = 0;
+  let facWsPongTimer = 0;
+
+  function markFacStoreReady() {
+    if (facStoreReady) return;
+    facStoreReady = true;
+    // 下一轮再连：可能在脚本初始化途中被同步调用（后面的常量还没初始化）。
+    window.setTimeout(() => connectFacWs("store-ready"), 0);
+  }
+
+  function facWsMark(state) {
+    try {
+      const ds = document.documentElement.dataset;
+      ds.flapFacWs = state;
+      if (facRev != null) ds.flapFacRev = String(facRev);
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  function facWsUrl() {
+    const base = String(DEFAULT_API_BASE || API_BASES[0]).replace(/^http/i, "ws");
+    const q = new URLSearchParams({ v: EXTENSION_VERSION });
+    if (facRev != null) q.set("rev", String(facRev));
+    return `${base}${FAC_WS_PATH}?${q.toString()}`;
+  }
+
+  function facWsProtocols() {
+    const out = [FAC_WS_PROTOCOL];
+    if (licenseAccessKey && FAC_WS_TOKEN_RE.test(licenseAccessKey)) out.push(`k.${licenseAccessKey}`);
+    if (licenseDeviceId && FAC_WS_TOKEN_RE.test(licenseDeviceId)) out.push(`d.${licenseDeviceId}`);
+    return out;
+  }
+
+  function scheduleFacWsRetry(delayMs) {
+    if (facWsRetryTimer) return;
+    const delay =
+      delayMs != null
+        ? delayMs
+        : FAC_WS_RETRY_MS[Math.min(facWsRetryN, FAC_WS_RETRY_MS.length - 1)];
+    facWsRetryN += 1;
+    // 抖动：几十个标签页同一时刻断线时不一起重连
+    const jitter = Math.floor(Math.random() * Math.min(5000, delay * 0.3 + 1));
+    facWsRetryTimer = window.setTimeout(() => {
+      facWsRetryTimer = 0;
+      connectFacWs("retry");
+    }, delay + jitter);
+  }
+
+  function connectFacWs(reason) {
+    if (facWs || !facStoreReady || typeof WebSocket !== "function") return;
+    if (!isExtensionContextValid() || !isTabVisible()) return;
+    if (!licensePrefsReady) {
+      void waitLicensePrefs().then(() => connectFacWs(reason));
+      return;
+    }
+    if (!isBadgeAccessAllowed()) {
+      facWsMark("off");
+      return;
+    }
+    const pauseMs = serverThrottleWaitMs();
+    if (pauseMs > 0) {
+      scheduleFacWsRetry(pauseMs);
+      return;
+    }
+    let ws;
+    try {
+      ws = new WebSocket(facWsUrl(), facWsProtocols());
+    } catch (_err) {
+      scheduleFacWsRetry();
+      return;
+    }
+    facWs = ws;
+    facWsMark("connecting");
+    debugInfo("fac-ws:connect", { reason, rev: facRev });
+    ws.onopen = () => {
+      if (facWs !== ws) return;
+      facWsRetryN = 0;
+      facWsMark("open");
+    };
+    ws.onmessage = (ev) => {
+      if (facWs !== ws) return;
+      if (!isExtensionContextValid()) {
+        closeFacWs("context-invalid");
+        return;
+      }
+      onFacWsMessage(ev.data);
+    };
+    ws.onclose = (ev) => {
+      if (facWs !== ws) return;
+      facWs = null;
+      if (facWsPongTimer) {
+        window.clearTimeout(facWsPongTimer);
+        facWsPongTimer = 0;
+      }
+      facWsMark("closed");
+      debugInfo("fac-ws:close", { code: ev.code });
+      if (isTabVisible() && isExtensionContextValid()) scheduleFacWsRetry();
+    };
+    ws.onerror = () => {
+      // onclose 紧接着会来，退避在那边做
+    };
+  }
+
+  function closeFacWs(reason) {
+    const ws = facWs;
+    facWs = null;
+    if (facWsPongTimer) {
+      window.clearTimeout(facWsPongTimer);
+      facWsPongTimer = 0;
+    }
+    if (ws) {
+      try {
+        ws.close(1000, String(reason || "").slice(0, 60));
+      } catch (_err) {
+        // ignore
+      }
+    }
+    facWsMark("closed");
+  }
+
+  function onFacWsMessage(raw) {
+    if (raw === "pong") {
+      if (facWsPongTimer) {
+        window.clearTimeout(facWsPongTimer);
+        facWsPongTimer = 0;
+      }
+      return;
+    }
+    let msg = null;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch (_err) {
+      return;
+    }
+    if (!msg || msg.t !== "fac") return;
+    const touched = applyFacResponse(msg);
+    facWsMark("open");
+    debugInfo("fac-ws:msg", { rev: msg.fac_rev, items: (msg.fac_items || []).length, touched: touched.length });
+    if (touched.length) facRepaint(touched);
+  }
+
+  /** 切回标签页 / 网络恢复：没连就连；连着就 ping 一次，5s 没 pong 当僵尸连接重连。 */
+  function checkFacWs(reason) {
+    if (facWsHiddenTimer) {
+      window.clearTimeout(facWsHiddenTimer);
+      facWsHiddenTimer = 0;
+    }
+    if (!facWs) {
+      if (facWsRetryTimer) {
+        window.clearTimeout(facWsRetryTimer);
+        facWsRetryTimer = 0;
+      }
+      connectFacWs(reason);
+      return;
+    }
+    if (facWs.readyState !== WebSocket.OPEN || facWsPongTimer) return;
+    try {
+      facWs.send("ping");
+    } catch (_err) {
+      closeFacWs("ping-failed");
+      connectFacWs(reason);
+      return;
+    }
+    facWsPongTimer = window.setTimeout(() => {
+      facWsPongTimer = 0;
+      closeFacWs("pong-timeout");
+      connectFacWs("pong-timeout");
+    }, FAC_WS_PONG_TIMEOUT_MS);
+  }
+
+  /** 授权 key / 设备 ID 变了：带新凭据重连。 */
+  function restartFacWs(reason) {
+    closeFacWs(reason);
+    facWsRetryN = 0;
+    if (facWsRetryTimer) {
+      window.clearTimeout(facWsRetryTimer);
+      facWsRetryTimer = 0;
+    }
+    connectFacWs(reason);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      checkFacWs("visible");
+      return;
+    }
+    if (facWsHiddenTimer) return;
+    facWsHiddenTimer = window.setTimeout(() => {
+      facWsHiddenTimer = 0;
+      if (!isTabVisible()) closeFacWs("hidden");
+    }, FAC_WS_HIDDEN_CLOSE_MS);
+  });
+  window.addEventListener("online", () => checkFacWs("online"));
 
   function facRowTtl(row) {
     return row[0] === FAC_PASS_LEVEL ? FAC_PASS_TTL_MS : FAC_OTHER_TTL_MS;
@@ -22457,10 +22679,12 @@
         if (changes[LICENSE_KEY]) {
           licenseAccessKey = String(changes[LICENSE_KEY].newValue?.key || "").trim();
           void refreshLicenseAccessState("storage");
+          restartFacWs("license-key");
         }
         if (changes[DEVICE_ID_KEY]) {
           licenseDeviceId = normalizeLicenseDeviceId(changes[DEVICE_ID_KEY].newValue);
           if (licenseAccessKey) void refreshLicenseAccessState("device-id");
+          restartFacWs("device-id");
         }
         if (dirty) rerenderAllBadges();
         if (prefsChainDirty) scheduleScan(80, { light: true });

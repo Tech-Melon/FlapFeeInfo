@@ -60,7 +60,8 @@
                                                ▼
 Cloudflare Worker  cloudflare/worker.js   https://taxinfo.tech-melon.top（workers.dev 已关，2026-11-24）
     isolate 内存 → KV（FLAP_FEE_CACHE）→ miss：全 miss 时 wait_chain 直等；混批先回命中、waitUntil 后台补
-    路由：POST /modes · GET /health · POST /license/verify · POST /license/rebind · POST /admin/sync-license · POST /admin/fac-sync
+    路由：POST /modes · GET /health · POST /license/verify · POST /license/rebind · POST /admin/sync-license · POST /admin/fac-sync · GET /fac/ws（WebSocket）· GET|POST /admin/fac-hub
+    Durable Object FacHub（0.9.35）：fac-sync 推送时向 ≥0.9.35 插件广播 FAC 增量（Hibernation WebSocket）
     限流：MODE_RATE_LIMITER（每 IP 每 colo 100 次 / 10s）；REQUIRE_LICENSE（wrangler vars，现网 "1"）
     插件急停 / 限流：KV config:client 或 var CLIENT_THROTTLE → 503 service_paused / 回包 client（0.9.8）
                                                │ Bearer UPSTREAM_API_TOKEN（wrangler secret）
@@ -170,7 +171,8 @@ content 主流程：
 - **无 key 请求省计费**：Worker 一旦被调用就计费，401 也算；只有 Worker 之前的 WAF / 限速规则拦掉的请求不计（[Workers 指标文档](https://developers.cloudflare.com/workers/observability/metrics-and-analytics)）。无 key 的 `/modes` 来自 0.7.99 之前的老插件（不认授权，401 后 0.9–12s 重试，`wrangler tail` 2026-11-24 约占全部 Worker 请求一半）。zone `tech-melon.top` → Security → WAF → Custom rules 加 Block 规则：`(http.host eq "taxinfo.tech-melon.top" and http.request.uri.path eq "/modes" and ((http.request.method eq "POST" and not any(http.request.headers.names[*] eq "authorization") and not http.request.uri.query contains "lic=1") or (http.request.method eq "OPTIONS" and not any(lower(http.request.headers["access-control-request-headers"][*])[*] contains "authorization"))))`。老插件遇到 403 会改走 `*.workers.dev`（WAF 管不到），所以要同时在 `wrangler.jsonc` 关 `workers_dev`（0.9.12+ 只在主域名网络失败时才会用它）
 - **WAF 规则现状（2026-11-24 已上线）**：zone `tech-melon.top`（`49459d41…1655`，Free）自定义规则 ref `flap_block_nokey_modes`（rule id `c46135b4ce864f31803463826a2ec6e2`，ruleset `259489c8…ad22`），动作 Block，表达式同上。操作脚本 `_archive/2026-11-24/_run_cf_waf.py show|enable|disable`（Token 读 `cloudflare/.cf-waf-token`，权限 Zone WAF Edit + Zone Read + Analytics Read，只限这个 zone，不进 git）。回退：`disable`，或后台 Security → WAF → Custom rules 关掉。上线前用 `wrangler tail` 按同一逻辑模拟：付费请求 0 命中。
 - **workers.dev 已关（2026-11-24）**：`wrangler.jsonc` `workers_dev: false`，请求在边缘回 404 / 1042，不调用 Worker。关之前 tail 90 秒：35 个付费设备里 3 个只走 workers.dev（≤0.9.8），无 key 的老插件大多也在打它。≤0.8.233 的插件只认 workers.dev，必须升级。WAF 表达式里头名、预检头列表都按 `lower()` 比较（HTTP/1.1 客户端可能发大写 `Authorization`）。Cloudflare 的 Browser Integrity Check 会拦没有浏览器 UA 的脚本请求（403 / 1010），用脚本测主域名要带浏览器 UA
-- **测试**：`cloudflare/*.test.mjs`（`node --test cloudflare/`），改 Worker 后先跑。
+- **FAC 实时下发（0.9.35）**：Durable Object `FacHub`（`wrangler.jsonc` binding `FAC_HUB`，migration `v1-fac-hub`，SQLite 后端，全局 `idFromName("global")`）。`/admin/fac-sync` 写 KV 后转给 `FacHub`：状态存 DO 存储（空时从 KV `config:fac` 起步），给每条连接发它没收到的增量，消息 `{t:"fac", fac_rev, fac_epoch, fac_items, fac_gap}` 与 `/modes` 回包同口径。插件 `GET /fac/ws?v=&rev=`，授权在 `Sec-WebSocket-Protocol`（`flapfac.v1, k.<key>, d.<device>`），Worker 依次判版本（`FAC_WS_MIN_VER` 0.9.35，老插件 426、不下发）、急停、授权、每 IP 限流（`facws:<ip>`）后进 DO。`"ping"` → `"pong"` 走 `setWebSocketAutoResponse`，不唤醒 DO。运维：`GET /admin/fac-hub`（连接数 / 版本分布）、`POST /admin/fac-hub`（广播 `{t:"probe"}`），Bearer = `FAC_SYNC_TOKEN`。插件侧见 4.3 FAC
+- **测试**：`cloudflare/*.test.mjs`（Node 24 要列文件：`node --test cloudflare/*.test.mjs`），改 Worker 后先跑。
 
 ### 2.4 后端（`server/`）
 
@@ -383,6 +385,8 @@ Flap 命名基金（`isVault=false`，收款地址在 v1 `marketingWallet`、v2 
 ```
 
 FAC（0.9.27）：Flap 金库币结果多带 `risk_level`（`1` = 通过 Flap 安心认证，= taxinfo「通过FAC」）和 `vault_factory`；非金库没有这两个键。三层都不把缺这两个键的旧条目当 miss。插件请求带 `fac_rev`（首次 `null`）/ `fac_need`（≤8），回包多 `fac_rev`、`fac_items[{rev,k:"t"|"f",a,l}]`、`fac_gap`。细节见 CHANGELOG 0.9.27。
+
+FAC 下发（0.9.35）：搭 `/modes` 回包只是兜底（0.9.34 起战壕几乎不发 `/modes`，变更要刷新才到）。插件读完 `flapFeeInfo.fac.v1` 后连 Worker `/fac/ws`，收到 `{t:"fac",…}` 走 `applyFacResponse` → `facRepaint`。**不轮询、不定时心跳**：切回标签页 / `online` 时发一次 `"ping"`，5s 没 `"pong"` 重连；断线 2s/5s/15s/60s/5min + 抖动重连，带本地 rev 补齐；隐藏 5 分钟断开。排查看 `<html data-flap-fac-ws>`（connecting / open / closed / off）和 `data-flap-fac-rev`，服务端看 `GET /admin/fac-hub`。
 
 缓存：
 

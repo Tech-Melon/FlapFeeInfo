@@ -2,6 +2,12 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.35**：FAC 变更实时下发（WebSocket），审计通过后不用刷新页面。
+  - **现象**（2026-12-28，PACKS `0x98c1…7777`）：22:55 第一次查链未通过，23:08:47 链上单币审计通过；后端 1s 内收到事件、23:08:49 推送 Worker 成功，但插件要隔几十秒、甚至刷新页面才出 `🛡️FAC`
+  - **原因**：0.9.27 起 Worker → 插件这一段从来不是推送，FAC 变更只搭在 `/modes` 回包里（`fac_rev` / `fac_items`）。0.9.34 起战壕几乎不发 `/modes`；本地已有「未通过」结果的币也不再补问（`facByToken.has`），K 线页也不会触发请求，只有刷新页面时的那一批 `/modes` 才把增量带回来
+  - **Worker**：新 Durable Object `FacHub`（全局一个，SQLite 后端，Hibernation WebSocket）。`/admin/fac-sync` 写 KV 后同时交给 `FacHub`，存进 DO 自己的存储并给每条连接发它还没收到的增量（`{t:"fac", fac_rev, fac_epoch, fac_items, fac_gap}`，和 `/modes` 回包同一套字段）。插件连 `GET /fac/ws?v=<版本>&rev=<本地 rev>`，授权放 `Sec-WebSocket-Protocol`（`flapfac.v1, k.<key>, d.<device>`，不进 URL）；Worker 先判版本（< 0.9.35 或不报版本回 426，老插件不下发）、急停、授权、每 IP 限流，过了才进 DO；连上先补发 rev 之后的增量。`"ping"` 由 `setWebSocketAutoResponse` 回 `"pong"`，不唤醒 DO。运维 `GET /admin/fac-hub`（连接数、版本分布）/ `POST /admin/fac-hub`（广播探测消息），Bearer 同 `FAC_SYNC_TOKEN`。没绑 `FAC_HUB` 时 fac-sync 照旧只写 KV
+  - **插件**：本地 `flapFeeInfo.fac.v1` 读完后连 `/fac/ws`，收到的消息走原来的 `applyFacResponse` → `facRepaint`（含 K 线顶栏）。不轮询、不定时心跳：只在切回标签页 / 网络恢复时发一次 `"ping"`，5s 没 `"pong"` 当僵尸连接重连；断线按 2s / 5s / 15s / 60s / 5min 加抖动重连，重连时带本地 rev 补齐；标签页隐藏 5 分钟断开，回来再连；授权失效断开，换 key / 设备 ID 重连。`<html data-flap-fac-ws>` / `data-flap-fac-rev` 看连接状态。原来搭 `/modes` 的 FAC 补问保留（兜底）
+  - 后端不改
 - **0.9.34**：Flap 金库 / 营销币先画宿主数据，市值 ≥ $8k 再后台核对（方案 C）。
   - **现象**（js-mcp 2026-12-28，GMGN 战壕 83 秒）：0.9.31 起 Flap 币宿主标了金库或有营销份额就一律等 `/modes`、画 ⏳。新创建列的金库币每枚 ⏳ 0.7–1.2s（个别 pending 退避到 11–12s），非金库 0ms；这段时间的 `/modes` 几乎全是新创建列 $2–5k 的金库币，每次 1–2 枚、多数现场查链 500–900ms。0.9.27 的「市值 ≥ $8k」只管 FAC 补问，金库先走 `/modes` 后这道门实际不再触发
   - **改法**：`hostFeeNeedsChainConfirm` 改成 `hostFlapVaultLike`。`hostFeeCanSkipModes` 对这类宿主条目只看能不能画（`hostVaultPaintable`：同普通齐套，零地址原生池按 BNB 算），能画就不打 `/modes`、不画 ⏳；`hostPartialAwaitingModes` 底池名齐了就不画 ⏳。`noteHostVerifyCandidate`：卡片市值 ≥ $8k（`HOST_VERIFY_MC_MIN_USD`）或就是当前 K 线页的币，本标签页问一次 `wantRevalidate`，链上结果照常覆盖宿主条目（🎁 发什么币、🛡FAC、漏标的金库都会改对）；`sweepHostVerifyCandidates` 每 5s 巡视口，市值后来涨过 $8k 的也补上；回 pending / missing 时 `retryHostEntryPending` 按 600/1400/2800ms 再问
