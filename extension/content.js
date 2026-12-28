@@ -23152,8 +23152,17 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
 
+  /** RWA（真实世界资产）主题图标：柱式建筑（屋顶 + 三根柱 + 台基），12×12 网格。 */
+  const CAS20_ICON_SHAPES = [
+    ["path", { d: "M6 0.8 L11.2 3.7 H0.8 Z" }],
+    ["rect", { x: "1.9", y: "4.6", width: "1.6", height: "4.8" }],
+    ["rect", { x: "5.2", y: "4.6", width: "1.6", height: "4.8" }],
+    ["rect", { x: "8.5", y: "4.6", width: "1.6", height: "4.8" }],
+    ["rect", { x: "0.8", y: "10", width: "10.4", height: "1.4", rx: "0.3" }]
+  ];
+
   /**
-   * CAS20 图形标签：六边形代币轮廓 + 实心菱形（BNB Chain 原生代币）+ 小号「CAS20」。
+   * CAS20 图形标签：RWA 柱式建筑图标 + 小号「CAS20」（BNB 黄底纹，与徽章文字同高）。
    * SVG 里不放 <title>：textContent 必须仍等于 label（稳定判断比的是文字）。
    */
   function buildCas20Chip() {
@@ -23161,20 +23170,16 @@
     chip.className = "gmgn-fee-mode-icon__cas20";
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 12 12");
-    svg.setAttribute("width", "10");
-    svg.setAttribute("height", "10");
+    svg.setAttribute("width", "9");
+    svg.setAttribute("height", "9");
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("focusable", "false");
-    const hex = document.createElementNS(SVG_NS, "polygon");
-    hex.setAttribute("points", "6,0.9 10.5,3.45 10.5,8.55 6,11.1 1.5,8.55 1.5,3.45");
-    hex.setAttribute("fill", "none");
-    hex.setAttribute("stroke", "currentColor");
-    hex.setAttribute("stroke-width", "1.3");
-    hex.setAttribute("stroke-linejoin", "round");
-    const dia = document.createElementNS(SVG_NS, "polygon");
-    dia.setAttribute("points", "6,3.5 8.5,6 6,8.5 3.5,6");
-    dia.setAttribute("fill", "currentColor");
-    svg.append(hex, dia);
+    for (const [tag, attrs] of CAS20_ICON_SHAPES) {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      el.setAttribute("fill", "currentColor");
+      svg.appendChild(el);
+    }
     const txt = document.createElement("span");
     txt.className = "gmgn-fee-mode-icon__cas20-text";
     txt.textContent = CAS20_LABEL;

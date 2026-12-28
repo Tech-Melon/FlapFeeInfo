@@ -2,6 +2,9 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.33**：CAS20 图形标签改成 RWA 主题，并对齐徽章文字。
+  - **图标**：CAS20（BEP-702）面向稳定币和 RWA，标签图标从六边形代币改成柱式建筑（屋顶 + 三根柱 + 台基，`CAS20_ICON_SHAPES`），BNB 黄。
+  - **位置**（js-mcp 实测）：0.9.32 的标签带 1px 边框、`vertical-align: 1px`，徽章从 18px 撑到 19.5px，标签中线比 `🦋BNB` 文字高 1.5px，在一排徽章里显得突出。改为无边框底纹、固定 12px 高、`vertical-align: top` + 上提 0.5px：GMGN 战壕 8 枚、Debot 战壕 8 枚、两站 K 线顶栏的 CAS20 徽章都是 18px（与其它徽章一致），标签与文字中线差 0px，顶栏徽章与地址行中线差 0px；`textContent` 仍等于 `feeSig`
 - **0.9.32**：支持 Flap CAS20 代币（BEP-702，GMGN / Debot），徽章用图形标签；K 线顶栏补上 4444 / brew 等只用宿主数据的币。
   - **现象**：Flap 开始发 CAS20 币，地址是 `0xca52` + 8 个零字节 + 类型字节 + 指纹，尾号照样刷成 `7777`，于是走 Flap 快路径打 `/modes`。Worker / 后端的伪造地址过滤（`([0-9a-f]{4,8})\1{2,}`）把中间 16 个 0 当成扫描器地址，回 `invalid`；插件把 `invalid` 当 missing 退避重试，徽章一直 ⏳待加载，并持续带着这些币打 `/modes`
   - **CAS20 没有代币税**（js-mcp 2026-12-28）：flap.sh 前端 `newCas20HookToken` 参数里没有税率 / 分配；taxinfo 页「不是税收代币」，代币页「总税收 0%/0%，报价已包含 0.25% Hook 手续费」；链上 Helper `getTaxTokenInfoV2` 回空。内盘卡片的 Tax 1% 是曲线手续费。宿主口径：GMGN `standard:"cas20"`、Debot `tags` 含 `cas20`，买卖税都是 0

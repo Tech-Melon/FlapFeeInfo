@@ -90,22 +90,27 @@
   color: #3d7a00;
 }
 
-/* 0.9.32 Flap CAS20（BEP-702 原生代币，无代币税）：BNB 黄小标签代替纯文字 */
+/*
+ * Flap CAS20（BEP-702 RWA 原生代币，无代币税）：RWA 柱式建筑图标 + 小号 CAS20，BNB 黄底纹。
+ * 不加边框、固定 12px 高、top 对齐：徽章保持 18px，标签与 🦋BNB 文字垂直居中一致（js-mcp 实测）。
+ */
 .gmgn-fee-mode-icon__cas20 {
   align-items: center;
-  background-color: rgba(240, 185, 11, 0.14);
-  border: 1px solid rgba(240, 185, 11, 0.55);
-  border-radius: 4px;
+  background-color: rgba(240, 185, 11, 0.16);
+  border-radius: 3px;
   box-sizing: border-box;
   color: #f0b90b;
   display: inline-flex;
   font-size: 9px;
   font-weight: 700;
   gap: 2px;
+  height: 12px;
   letter-spacing: 0.2px;
-  line-height: 11px;
+  line-height: 12px;
   padding: 0 3px 0 2px;
-  vertical-align: 1px;
+  /* top 对齐后中线比文字低 0.5px（GMGN / Debot 18px 徽章实测），上提半像素 */
+  transform: translateY(-0.5px);
+  vertical-align: top;
 }
 
 .gmgn-fee-mode-icon__cas20 svg {
@@ -114,8 +119,7 @@
 }
 
 .gmgn-fee-mode-icon--theme-light .gmgn-fee-mode-icon__cas20 {
-  background-color: rgba(240, 185, 11, 0.18);
-  border-color: rgba(240, 185, 11, 0.7);
+  background-color: rgba(240, 185, 11, 0.22);
 }
 
 .gmgn-fee-mode-icon--pool-tint .gmgn-fee-mode-icon__pool {

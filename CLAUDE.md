@@ -289,7 +289,7 @@ Genius.fun 尾号（不进上面这条，避免走 Flap Helper）：
 | Robinhood | Long.xyz | `launchpad_platform=longxyz` **且** GMGN 带非空 `tax_allocation`（与 Pons V2 同一条 host-fee 通道，`__longxyz` 仅用于点击跳 `app.long.xyz/tokens/{ca}`）；缺数据不画、不 ⏳ | 不打 |
 | BSC | Brew | `launchpad` 精确 `brew`（尾号常 6666，不得当 Genius） | 不打。GMGN host-fee：无 `s_tal` 只画底池，有 `s_tal` 再画分配 |
 | BSC | Four 已迁移底池 | 尾号 `4444`（launchpad 仍可是 fourmeme） | 不打。只画 🖐️ 底池，不画 ❓️ / ⏳；点击 four.meme |
-| BSC | Flap CAS20 | 地址 `^0xca520000000000000000[0-9a-f]{16}(8888\|7777)$`（`Core.isFlapCas20Addr`；仍在上面的 Flap 正则里，靠 `isHostOnlyPoolAddr` 挡掉 `/modes`）。宿主旁证：GMGN `standard:"cas20"`、Debot `tags` 含 `cas20` | 不打。`🦋{底池} \| CAS20`（分配段是 SVG 图形标签 `buildCas20Chip`，文字仍是 CAS20）；底池优先 `launch_quote_address`（GMGN 搜索的 `quote_address` 是当前主交易对） |
+| BSC | Flap CAS20 | 地址 `^0xca520000000000000000[0-9a-f]{16}(8888\|7777)$`（`Core.isFlapCas20Addr`；仍在上面的 Flap 正则里，靠 `isHostOnlyPoolAddr` 挡掉 `/modes`）。宿主旁证：GMGN `standard:"cas20"`、Debot `tags` 含 `cas20` | 不打。`🦋{底池} \| CAS20`（分配段是 SVG 图形标签 `buildCas20Chip`：RWA 柱式建筑图标 + 小号 CAS20，无边框 12px 高，与徽章文字中线对齐；文字仍是 CAS20）；底池优先 `launch_quote_address`（GMGN 搜索的 `quote_address` 是当前主交易对） |
 
 K 线顶栏的宿主数据（0.9.32）：CAS20 / 4444 / brew 没有 `/modes` 可等。GMGN K 线拉 `mrwapi/v2/token_full_info`（不再打 `token_fee_info`），Debot 顶栏纤维只有 `{chain,address}`，所以 page-hook 单独解析这两个响应：`collectHostOnlyFromGmgnFullInfo` / `collectHostOnlyFromDebotDetail`（`/api/dashboard/token/detail`），只处理 `isHostOnlyDetailToken`（CAS20、4444、`launchpad=brew`），不进通用解析，Flap / Four 税币照旧等 `/modes`。
 
