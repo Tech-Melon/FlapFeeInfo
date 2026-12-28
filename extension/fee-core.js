@@ -5,13 +5,16 @@
  */
 (function (root) {
   // API 变更必须 +1：插件重载不刷页时 MAIN world 里还留着旧版，同版号会跳过加载。
-  const CORE_VER = 15;
+  const CORE_VER = 16;
   if (root.__flapFeeCore && root.__flapFeeCore.ver === CORE_VER) return;
 
   const TARGET_TOKEN_RE = /^0x[a-fA-F0-9]{36}(8888|7777|ffff)$/i;
   const GENIUS_FUN_SUFFIX_RE = /^0x[a-fA-F0-9]{36}6666$/i;
   // 已迁移 Four 底池（四公主）。只画底池，不进 TARGET、不打 /modes。
   const FOUR_POOL_SUFFIX_RE = /^0x[a-fA-F0-9]{36}4444$/i;
+  // Flap CAS20（BEP-702）：地址前 10 字节固定 0xCA52 + 8 个 0，尾号仍刷成 8888/7777。
+  // 代币是链上预编译、没有税（flap.sh「不是税收代币」，只收 0.25% Hook 费），只画底池 + CAS20。
+  const FLAP_CAS20_RE = /^0xca520000000000000000[a-fA-F0-9]{16}(8888|7777)$/i;
 
   /**
    * 平台注册表：识别一律「链 + 平台」。
@@ -58,6 +61,14 @@
       source: "host",
       suffix: FOUR_POOL_SUFFIX_RE,
       detailUrl: (ca) => `https://four.meme/zh-TW/token/${ca}`
+    },
+    {
+      // 不设 launchpad：/flap/ 必须仍落到下面的 flap。只靠地址前缀认，要排在 flap 前面。
+      id: "flap_cas20",
+      chain: "bsc",
+      source: "host",
+      suffix: FLAP_CAS20_RE,
+      detailUrl: (ca) => `https://flap.sh/bnb/${ca}`
     },
     {
       id: "flap",
@@ -114,7 +125,9 @@
    * 没见过的 launchpad（gang、binance_agent…）不下结论，返回 false。
    */
   function suffixLaunchpadMismatch(addr, launchpads) {
-    const want = platformFromSuffix(addr);
+    let want = platformFromSuffix(addr);
+    // CAS20 也是 Flap 发的：宿主明确说是别的平台 / 普通池时照样排除。
+    if (want === "flap_cas20") want = "flap";
     if (want !== "flap" && want !== "four") return false;
     const raws = Array.isArray(launchpads) ? launchpads : [];
     let other = false;
@@ -348,6 +361,10 @@
 
   function isFourPoolSuffix(addr) {
     return FOUR_POOL_SUFFIX_RE.test(String(addr || ""));
+  }
+
+  function isFlapCas20Addr(addr) {
+    return FLAP_CAS20_RE.test(String(addr || ""));
   }
 
   /**
@@ -1279,6 +1296,7 @@
     TARGET_TOKEN_RE,
     GENIUS_FUN_SUFFIX_RE,
     FOUR_POOL_SUFFIX_RE,
+    FLAP_CAS20_RE,
     PLATFORMS,
     platformFromLaunchpad,
     platformSpec,
@@ -1303,6 +1321,7 @@
     normalizeCardMarkHandle,
     isGeniusFunSuffix,
     isFourPoolSuffix,
+    isFlapCas20Addr,
     gmgnDisplayedTaxBps,
     debotDisplayedTaxBps,
     dedupeBasketAssets,

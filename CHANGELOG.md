@@ -2,6 +2,15 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.32**：支持 Flap CAS20 代币（BEP-702，GMGN / Debot），徽章用图形标签；K 线顶栏补上 4444 / brew 等只用宿主数据的币。
+  - **现象**：Flap 开始发 CAS20 币，地址是 `0xca52` + 8 个零字节 + 类型字节 + 指纹，尾号照样刷成 `7777`，于是走 Flap 快路径打 `/modes`。Worker / 后端的伪造地址过滤（`([0-9a-f]{4,8})\1{2,}`）把中间 16 个 0 当成扫描器地址，回 `invalid`；插件把 `invalid` 当 missing 退避重试，徽章一直 ⏳待加载，并持续带着这些币打 `/modes`
+  - **CAS20 没有代币税**（js-mcp 2026-12-28）：flap.sh 前端 `newCas20HookToken` 参数里没有税率 / 分配；taxinfo 页「不是税收代币」，代币页「总税收 0%/0%，报价已包含 0.25% Hook 手续费」；链上 Helper `getTaxTokenInfoV2` 回空。内盘卡片的 Tax 1% 是曲线手续费。宿主口径：GMGN `standard:"cas20"`、Debot `tags` 含 `cas20`，买卖税都是 0
+  - **插件**：fee-core 新平台 `flap_cas20`（source=host，`FLAP_CAS20_RE` = `0xca52` + 16 个 0 + 任意 16 位 + `8888|7777`，排在 flap 前面；`launchpad=flap` 仍落到 flap；`suffixLaunchpadMismatch` 按 flap 判）。page-hook 对 CAS20 直接出底池条目（`gmgnPoolOnlyFromItem` / `debotPoolOnlyFromRow`，`__poolOnly`）；content `isHostOnlyPoolAddr` 认 CAS20 → 不入 `/modes` 队列、不画 ⏳；`buildFeeLabel` 分配段写 `CAS20`，徽章 `🦋BNB | CAS20` / `🦋FXION | CAS20`；点击跳 `flap.sh/bnb/{ca}`（不跳 taxinfo）。`CORE_VER` 16，`HOOK_VER` / `PAGE_HOOK_VER` 293
+  - **底池名**：CAS20 的池子就是发射报价。GMGN 搜索的 `quote_address` 是当前主交易对（吉祥羊 `…f367777` 搜索里是 USDT、战壕是 BNB），CAS20 优先 `launch_quote_address`（`cas20QuoteFields`）
+  - **图形标签**：分配段不再是纯文字，画成 BNB 黄小标签（六边形代币轮廓 + 实心菱形 SVG + 小号 `CAS20`，`buildCas20Chip` / `.gmgn-fee-mode-icon__cas20`）。SVG 不带 `<title>`，徽章 `textContent` 仍是 `🦋BNB | CAS20`，`feeSig` / 稳定判断不受影响（测试守护）。悬浮窗多一行「代币标准：CAS20（BEP-702 原生代币）· 无代币税」
+  - **K 线顶栏（只用宿主数据的币）**：CAS20 / 尾号 4444 / brew 不打 `/modes`，顶栏只能靠宿主数据，但两站都拿不到：GMGN K 线现在拉 `mrwapi/v2/token_full_info`（不再打 `token_fee_info`），Debot 顶栏纤维只有 `{chain,address}`。4444 顶栏因此早就不出徽章（GMGN / Debot 四公主 `0x3663…4444` 都是空的）。新增 `collectHostOnlyFromGmgnFullInfo` / `collectHostOnlyFromDebotDetail`（`/api/dashboard/token/detail`），只处理 `isHostOnlyDetailToken`（CAS20、4444、`launchpad=brew`）；这两个响应不进通用解析，Flap / Four 税币在 K 线上照旧等 `/modes`
+  - Worker / 后端不改：新插件不再发 CAS20，旧插件升级即可
+  - js-mcp 验收：GMGN 战壕 9–11 枚、搜索「CAS20」10 枚、Debot 战壕 9 枚、Debot 搜索 2 枚 CAS20 全部 `🦋{底池} | CAS20` 图形标签，0 个 ⏳，6s 内 0 次 DOM 变动（不闪）；刷新后 `/modes` 请求体里没有 `0xca52`；点击打开 `flap.sh/bnb/{ca}`；K 线顶栏 GMGN `🦋FXION | CAS20`（中国神羊 `…ec007777`）、Debot `🦋FXIon | CAS20`；四公主 `0x3663…4444` 顶栏 GMGN / Debot 都出 `🖐️BNCB`；普通 Flap 税币顶栏（`0x1945…7777` `🦋BNB | 💎90%→BNB🎁10% 🛡️FAC`）不变
 - **0.9.31**：准确优先 + 搜索结果多时漏徽章。
   - **搜索漏徽章**（page-hook `collectBscTaxSearchTokens`）：原先收满 36 个税币就整段停，后面的币不收宿主数据。尾号 4444 只靠宿主数据画底池，于是 Horse 搜索（86 条）第 37 个税币之后的「哭哭马 `…d98c4444`」等一个徽章都没有。现在每条都收宿主数据，只给 `/modes` 预取的列表封顶 36。`HOOK_VER` / `PAGE_HOOK_VER` 292
   - **Flap 营销 / 金库币不再只信宿主**（`hostFeeNeedsChainConfirm`，替代 0.9.29 的 6666 判断和 0.9.30 的后台核对）：Flap 币宿主有营销份额、或宿主标了金库，一律等 `/modes`，期间画 ⏳（`hostPartialAwaitingModes` 底池名齐了也画，最多 8s）。原因：452 枚样本里 53 枚「宿主营销、链上金库」，6 枚不是 6666（QLM `…62cb7777` 是 WBNB 底池，0.9.16 起一直被画成 👨‍🍳）；宿主标金库的拿不到金库发什么币（`🎁→USDT` / `→QQQB` / 📈篮子）和 🛡FAC。Four（ffff）没有金库、宿主口径与链上一致，Flap 纯分红 / 销毁 / 回流照旧直接画。等链上的币回 pending 时按 600/1400/2800ms 补问（`retryHostEntryPending`，战壕和搜索共用）

@@ -90,6 +90,34 @@
   color: #3d7a00;
 }
 
+/* 0.9.32 Flap CAS20（BEP-702 原生代币，无代币税）：BNB 黄小标签代替纯文字 */
+.gmgn-fee-mode-icon__cas20 {
+  align-items: center;
+  background-color: rgba(240, 185, 11, 0.14);
+  border: 1px solid rgba(240, 185, 11, 0.55);
+  border-radius: 4px;
+  box-sizing: border-box;
+  color: #f0b90b;
+  display: inline-flex;
+  font-size: 9px;
+  font-weight: 700;
+  gap: 2px;
+  letter-spacing: 0.2px;
+  line-height: 11px;
+  padding: 0 3px 0 2px;
+  vertical-align: 1px;
+}
+
+.gmgn-fee-mode-icon__cas20 svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.gmgn-fee-mode-icon--theme-light .gmgn-fee-mode-icon__cas20 {
+  background-color: rgba(240, 185, 11, 0.18);
+  border-color: rgba(240, 185, 11, 0.7);
+}
+
 .gmgn-fee-mode-icon--pool-tint .gmgn-fee-mode-icon__pool {
   color: var(--flap-pool-fg);
 }

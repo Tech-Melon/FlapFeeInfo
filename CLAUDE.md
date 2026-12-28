@@ -20,6 +20,7 @@
 - **Pons V2**（`chain=robinhood` + `pons_v2`，尾号随机）→ 只用 GMGN/Debot host-fee，**不打 `/modes`**
 - **Brew**（`chain=bsc` + `launchpad` 精确 `brew`，尾号常是 **`6666`**）→ 只用 GMGN host-fee，**不打 `/modes`**、不查链。无 `s_tal` 只画底池；有 `s_tal` 再画分配
 - **Four 已迁移底池**（`chain=bsc` + 尾号 **`4444`**）→ 只画底池，**不打 `/modes`**，不画 ❓️ / ⏳。点击 four.meme
+- **Flap CAS20**（`chain=bsc` + 地址前缀 **`0xca52` + 16 个 0**、尾号 `8888`/`7777`，BEP-702 原生代币）→ 没有代币税，只用宿主数据，**不打 `/modes`**，不画 ❓️ / ⏳。徽章 `🦋BNB | CAS20`，点击 `flap.sh/bnb/{ca}`
 
 | 展示 | 含义 | 数据来源 |
 |------|------|----------|
@@ -253,7 +254,7 @@ FlapFeeInfo/
 
 ### 4.0 共享逻辑 `fee-core.js`（单一来源）
 
-- **平台注册表** `PLATFORMS`：`flap / four / geniusfun`（source=modes）、`pons_v2 / longxyz / brew / four_pool`（source=host，只用网站原始数据。`brew` 精确匹配 launchpad，不占 6666；`four_pool` 只认尾号 4444，不设 launchpad，避免抢走 ffff 的 four）。新增平台先改这里（launchpad 匹配、尾号提示、点击链接），再补 `tests/fee-core.test.js` 样本。
+- **平台注册表** `PLATFORMS`：`flap / four / geniusfun`（source=modes）、`pons_v2 / longxyz / brew / four_pool / flap_cas20`（source=host，只用网站原始数据。`brew` 精确匹配 launchpad，不占 6666；`four_pool` 只认尾号 4444，不设 launchpad，避免抢走 ffff 的 four；`flap_cas20` 只认 CAS20 地址前缀，不设 launchpad、排在 flap 前面）。新增平台先改这里（launchpad 匹配、尾号提示、点击链接），再补 `tests/fee-core.test.js` 样本。
 - **平台只在 page-hook 判定一次**：host-fee entry 带 `platform`，content 以它为准（点击跳转、longxyz 集合）；content 不再按尾号/fiber 自猜新平台。`__pons_v2` / `__geniusfun` 仍保留兼容。
 - 已收敛的纯函数：`ratioToBps`（GMGN 比例）、`pctToBps`（Debot 百分比）、`gmgnDisplayedTaxBps`（卡片 Tax 跟合计税率）、`feeEntryIsPureVault`、`compactBasketSymbol`（展示名：实际字符与大小写，最多 6 字）/ `compactStemSymbol` / `symbolKey` / `sameSymbol`（比较两个符号一律用它，不分大小写）、`basketSymbolMatchesDom`、`normalizeCardMarkHandle`、`isGeniusFunSuffix`、`isFourPoolSuffix`、`taxDetailUrl`；篮子 `normalizeBasketAssets` / `dedupeBasketAssets`（剥 `<>`）/ `basketDisplaySymbols` / `basketSymbolsReady` / `basketLikelyTruncated` / `isSingleAssetStockVault` / `mergeBasketWithTaxDomSymbols`；`suffixRulesMatch`（尾号规则，门禁各自做）；`isFlapPlatformRecipient` / `flapPlatformCutBps` / `stripFlapPlatformTal`（GMGN Flap 平台抽成，见 4.2）；`taxInnerReuseStep`（虚拟列表复用残留内图状态机）。**禁止**在 content/page-hook 重新声明（测试会拦）。
 - `CORE_VER`：fee-core API 变更必须 +1（插件重载不刷页时 MAIN world 留旧版，同版号会跳过）。
@@ -288,6 +289,11 @@ Genius.fun 尾号（不进上面这条，避免走 Flap Helper）：
 | Robinhood | Long.xyz | `launchpad_platform=longxyz` **且** GMGN 带非空 `tax_allocation`（与 Pons V2 同一条 host-fee 通道，`__longxyz` 仅用于点击跳 `app.long.xyz/tokens/{ca}`）；缺数据不画、不 ⏳ | 不打 |
 | BSC | Brew | `launchpad` 精确 `brew`（尾号常 6666，不得当 Genius） | 不打。GMGN host-fee：无 `s_tal` 只画底池，有 `s_tal` 再画分配 |
 | BSC | Four 已迁移底池 | 尾号 `4444`（launchpad 仍可是 fourmeme） | 不打。只画 🖐️ 底池，不画 ❓️ / ⏳；点击 four.meme |
+| BSC | Flap CAS20 | 地址 `^0xca520000000000000000[0-9a-f]{16}(8888\|7777)$`（`Core.isFlapCas20Addr`；仍在上面的 Flap 正则里，靠 `isHostOnlyPoolAddr` 挡掉 `/modes`）。宿主旁证：GMGN `standard:"cas20"`、Debot `tags` 含 `cas20` | 不打。`🦋{底池} \| CAS20`（分配段是 SVG 图形标签 `buildCas20Chip`，文字仍是 CAS20）；底池优先 `launch_quote_address`（GMGN 搜索的 `quote_address` 是当前主交易对） |
+
+K 线顶栏的宿主数据（0.9.32）：CAS20 / 4444 / brew 没有 `/modes` 可等。GMGN K 线拉 `mrwapi/v2/token_full_info`（不再打 `token_fee_info`），Debot 顶栏纤维只有 `{chain,address}`，所以 page-hook 单独解析这两个响应：`collectHostOnlyFromGmgnFullInfo` / `collectHostOnlyFromDebotDetail`（`/api/dashboard/token/detail`），只处理 `isHostOnlyDetailToken`（CAS20、4444、`launchpad=brew`），不进通用解析，Flap / Four 税币照旧等 `/modes`。
+
+Flap CAS20 调研（js-mcp 2026-12-28）：BEP-702 代币是链上预编译，地址 = `0xCA52` + 8 个零字节 + 类型字节（`00` Asset）+ 9 字节指纹，Flap 把尾号刷成 7777。flap.sh `newCas20HookToken` 没有税率参数，taxinfo 页「不是税收代币」，代币页「总税收 0%/0%、0.25% Hook 手续费」，毕业进 Pancake V4（hook `0x0000cfc8…f00000`）。Helper `getTaxTokenInfoV2` 回空。Worker / 后端的伪造地址过滤会把这种地址判成 `invalid`（中间 16 个 0），所以插件一定不能把它送进 `/modes`。
 
 Long.xyz 调研（js-mcp 2026-09）：地址多为 `…1e18` 靓号；Uniswap v4 hook 动态费（`pool_type: v4_rehype`，`fee_params` 从高衰减到 ~1.6%），代币本身 `buy_tax/sell_tax=0`；GMGN 列表与 `token_fee_info` **都没有 `tax_allocation`**，所以当前一律不画。手续费去向只在 Long.xyz 自家 API（`token_fee_receiver_address`，默认=创建者），按约定不用。底池名来自 GMGN `quotes.json`（如 `0xc0d6…`→META）。Long.xyz 也在 Base，只接 Robinhood。
 
@@ -470,7 +476,9 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 | GMGN Genius `0x61f5e76c…0d07` GENGO 已迁 Pancake | 主文案 `🪙BNB \| 👨‍🍳→BNB`（62.5% 最大）；`🔥12.5%` 只在 tooltip；曲线 HNSR 仍 `🪙BNCB \| 👨‍🍳→BNCB` |
 | GMGN Flap `0x7b5fba98…7777` 混选 HOOD | 空 qa 是 BSC 默认 BNB，禁止 `🦋WETH \| 💎→BNB` |
 | GMGN Flap `0xabeb19a5…7777` 人生好物 | 底池 `🦋BNCB`；分红是本币，徽章 `🦋BNCB \| 💎→人生好物`（或无发射名时 `🦋BNCB \| 💎`），禁止 `💎→BNCB` |
-| GMGN Four 已迁移 `0x366385bbfb24bd6e58ebd486d150cdaff4114444` | 只画 `🖐️BNCB`，不打 `/modes`，不画 ❓️ / ⏳；tooltip 买卖税 0.25% / 0.25%；点击 four.meme |
+| GMGN Four 已迁移 `0x366385bbfb24bd6e58ebd486d150cdaff4114444` | 只画 `🖐️BNCB`，不打 `/modes`，不画 ❓️ / ⏳；tooltip 买卖税 0.25% / 0.25%；点击 four.meme。K 线顶栏 GMGN / Debot 也出（0.9.32 前是空的） |
+| GMGN / Debot Flap CAS20 `0xca520000000000000000001775a95899ec007777`（中国神羊，FXION 池） | `🦋FXION \| CAS20`（Debot `🦋FXIon \| CAS20`），战壕、搜索、K 线顶栏都出；不打 `/modes`，不画 ⏳；点击 `flap.sh/bnb/{ca}` |
+| GMGN 搜索 CAS20 `0xca520000000000000000002369a2fb014f367777`（吉祥羊） | `🦋BNB \| CAS20`（搜索 `quote_address` 是 USDT，必须按 `launch_quote_address`） |
 | GMGN brew `0xb1b798c76a9f7bc6f5002dd72c23cf0d64b76666` | `🪙BNB`。无 `s_tal` 不画分红、不打 `/modes`、不跳转；尾号 6666 且 `launchpad=brew`，不是 Genius |
 | GMGN Flap 外盘 `0x1501ee216eed4470ae89d0ae6310954c1e617777`（s_tal `dividend 0.9 / marketing 0.1` + `marketing_recipients`=Flap Platform `0x8a08…ab0e`） | `🦋FXION \| 💎→FXION`（对齐链上 10000）；悬浮窗 💎 90% + 🦋 Flap 平台 10%；禁止 `👨‍🍳10%`，资金接收屏蔽不得藏 |
 | GMGN Flap 外盘 `0xa45823a5f8013413bfa4082e352aa65b115f7777` / `0x24da547856f292b22b5f36fa05341e85de0e7777`（WSS 数字格式） | `🦋NVDAB \| 💎→NVDAB` / `🦋XAUt0 \| 💎→XAUt0`（实际代币名；0.9.18 及以前剥成 NVDA / XAUT）；悬浮窗同上 |

@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 292;
+  const HOOK_VER = 293;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -60,6 +60,7 @@
     normalizeCardMarkHandle,
     isGeniusFunSuffix,
     isFourPoolSuffix,
+    isFlapCas20Addr,
     dedupeBasketAssets,
     basketSymbolsReady,
     basketLikelyTruncated,
@@ -2059,7 +2060,10 @@
       u.includes("mutil_window_token_security_launchpad") ||
       u.includes("multi_token_info") ||
       u.includes("token_info_brief") ||
-      u.includes("token_fee_info")
+      u.includes("token_fee_info") ||
+      // 只取 Flap CAS20（collectHostFeesFromHttp 开头单独处理，不进通用解析）
+      u.includes("token_full_info") ||
+      u.includes("/api/dashboard/token/detail")
     );
   }
 
@@ -2122,7 +2126,8 @@
       const platId = Core.platformFromLaunchpad(lp);
       const brew = platId === "brew";
       const fourPool =
-        isFourPoolSuffix(addr) && (!lp || platId === "four" || platId === "four_pool");
+        (isFourPoolSuffix(addr) && (!lp || platId === "four" || platId === "four_pool")) ||
+        isFlapCas20Addr(addr);
       const pushSearchHostFee = () => {
         try {
           if (hostFeeItemIsDebotRow(c)) collectHostFeesFromDebotRow(c);
@@ -2757,8 +2762,28 @@
     };
   }
 
+  /**
+   * CAS20 的 Flap 池子就是发射报价（曲线和迁移后的 V4 池同一种币）。
+   * GMGN 搜索的 quote_address 是当前主交易对（js-mcp：吉祥羊 …f367777 搜索里是 USDT，战壕是 BNB），优先 launch_quote_address。
+   */
+  function cas20QuoteFields(item) {
+    const base = gmgnItemQuoteFields(item);
+    const f = item && item.f && typeof item.f === "object" ? item.f : null;
+    const lqa = String(
+      (item && item.launch_quote_address) || (f && f.launch_quote_address) || ""
+    ).toLowerCase();
+    if (!/^0x[a-f0-9]{40}$/.test(lqa) || /^0x0{40}$/.test(lqa) || base.address === lqa) {
+      return base;
+    }
+    if (lqa === WBNB_ADDR) return { symbol: "BNB", address: lqa };
+    return {
+      symbol: symbolFromKnownTokenAddress(lqa, false) || symbolFromKnownStockAddress(lqa) || "",
+      address: lqa
+    };
+  }
+
   function gmgnPoolOnlyFromItem(item, addr, platform) {
-    const q = gmgnItemQuoteFields(item);
+    const q = platform === "flap_cas20" ? cas20QuoteFields(item) : gmgnItemQuoteFields(item);
     const tax = gmgnSecurityTaxBps(item);
     return finalizeHostFeeEntry({
       address: addr,
@@ -2802,6 +2827,10 @@
       !gmgnItemIsRobinhood(item) &&
       (!plat || plat === "four" || plat === "four_pool");
     if (fourPool) return gmgnPoolOnlyFromItem(item, addr, "four_pool");
+    // Flap CAS20：没有代币税，只画底池 + CAS20，不打 /modes。
+    if (addr && isFlapCas20Addr(addr) && !gmgnItemIsRobinhood(item)) {
+      return gmgnPoolOnlyFromItem(item, addr, "flap_cas20");
+    }
     if (knownBrew) {
       rememberBrewAddr(addr);
       rememberNotGeniusAddr(addr);
@@ -3296,6 +3325,9 @@
     const brew = platId === "brew";
     const fourPool =
       isFourPoolSuffix(addr) && (!lp || platId === "four" || platId === "four_pool");
+    if (debotRowIsBsc(row) && isFlapCas20Addr(addr)) {
+      return debotPoolOnlyFromRow(row, addr, "flap_cas20");
+    }
     if ((brew || fourPool) && /^0x[a-f0-9]{40}$/.test(addr)) {
       if (brew) {
         rememberBrewAddr(addr);
@@ -5376,6 +5408,22 @@
 
   function collectHostFeesFromHttp(url, text) {
     const u = String(url || "");
+    // K 线详情：只取「只用宿主数据」的币（CAS20 / 4444 / brew），不进通用解析，
+    // 避免改变 Flap / Four 税币在 K 线上的数据来源（它们照旧等 /modes）。
+    const gmgnFull = u.includes("token_full_info");
+    const debotDetail = u.includes("/api/dashboard/token/detail");
+    if (gmgnFull || debotDetail) {
+      if (typeof text !== "string" || text.length < 40) return;
+      try {
+        const full = nativeJsonParse(text);
+        const data = full?.data && typeof full.data === "object" ? full.data : null;
+        if (data && gmgnFull) collectHostOnlyFromGmgnFullInfo(data);
+        if (data && debotDetail) collectHostOnlyFromDebotDetail(data);
+      } catch (_full) {
+        // ignore
+      }
+      return;
+    }
     if (!hostFeeUrlLooksUseful(u)) {
       return;
     }
@@ -5513,6 +5561,89 @@
     } catch (_e) {
       // ignore
     }
+  }
+
+  /** 只用宿主数据、K 线顶栏没有 /modes 可等的币：Flap CAS20、Four 已迁移 4444、brew。 */
+  function isHostOnlyDetailToken(ca, launchpads) {
+    if (!/^0x[a-f0-9]{40}$/.test(ca)) return false;
+    if (isFlapCas20Addr(ca)) return true;
+    let plat = "";
+    for (let i = 0; i < launchpads.length && !plat; i += 1) {
+      plat = Core.platformFromLaunchpad(launchpads[i]);
+    }
+    if (plat === "brew") return true;
+    return isFourPoolSuffix(ca) && (!plat || plat === "four");
+  }
+
+  /**
+   * GMGN K 线（2026-12 起）用 mrwapi/v2/token_full_info 拉代币详情，不再打 token_fee_info，
+   * 只用宿主数据的币（CAS20 / 4444 / brew）顶栏因此一直没有徽章。别的币仍走 /modes，不动。
+   */
+  function collectHostOnlyFromGmgnFullInfo(data) {
+    const ca = String(data.address || "").toLowerCase();
+    const launchpad = String(data.launchpad || "");
+    const launchpadPlatform = String(data.launchpad_platform || "");
+    if (!isHostOnlyDetailToken(ca, [launchpadPlatform, launchpad])) return;
+    const chain = String(data.chain || "bsc").toLowerCase();
+    if (chain !== "bsc") return;
+    const feat = data.feature && typeof data.feature === "object" ? data.feature : {};
+    const tal = Core.gmgnPickTal(feat);
+    const pool = data.main_pool && typeof data.main_pool === "object" ? data.main_pool : {};
+    const launchQa = String(data.launch_quote_address || "").toLowerCase();
+    const qa =
+      launchQa && !/^0x0{40}$/.test(launchQa)
+        ? launchQa
+        : String(pool.quote_address || "").toLowerCase();
+    if (String(launchpadPlatform || launchpad).toLowerCase() === "brew") {
+      rememberBrewAddr(ca);
+      rememberNotGeniusAddr(ca);
+    }
+    collectHostFeesFromGmgnItem({
+      a: ca,
+      chain: "bsc",
+      launchpad,
+      launchpad_platform: launchpadPlatform,
+      // brew 有分配时要画分配（与 token_fee_info 同字段）
+      s_tal: tal,
+      tax_allocation: tal,
+      security: feat.security,
+      buy_tax: feat.buy_tax,
+      sell_tax: feat.sell_tax,
+      qa,
+      quote_address: qa,
+      launch_quote_address: qa,
+      // 只在 qa 是主池报价时才借主池的名字（WBNB → BNB），发射报价走地址目录。
+      pool: qa === String(pool.quote_address || "").toLowerCase() ? { quote_symbol: pool.quote_symbol } : null,
+      symbol: data.symbol || data.name,
+      f: { launchpad, launchpad_platform: launchpadPlatform }
+    });
+    flushHostFeePendingNow();
+  }
+
+  /**
+   * Debot K 线顶栏的纤维只有 {chain,address}，只用宿主数据的币（CAS20 / 4444 / brew）
+   * 没有 /modes 可等，只能读 /api/dashboard/token/detail。
+   * data.token.meta 与战壕行同形（launchpad_extra.base_token）；底池名在 data.pair.base_token_symbol。
+   */
+  function collectHostOnlyFromDebotDetail(data) {
+    const token = data.token && typeof data.token === "object" ? data.token : null;
+    const meta = token && token.meta && typeof token.meta === "object" ? token.meta : null;
+    if (!meta) return;
+    const ca = String(meta.address || "").toLowerCase();
+    if (!isHostOnlyDetailToken(ca, [String(meta.launchpad || "")])) return;
+    const pair = data.pair && typeof data.pair === "object" ? data.pair : {};
+    const extra = meta.launchpad_extra && typeof meta.launchpad_extra === "object" ? meta.launchpad_extra : {};
+    const launchpadExtra = { ...extra };
+    if (!launchpadExtra.base_token_symbol && pair.base_token_symbol) {
+      launchpadExtra.base_token_symbol = pair.base_token_symbol;
+    }
+    collectHostFeesFromDebotRow({
+      ...token,
+      contract: ca,
+      chain: String(meta.chain || "bsc").toLowerCase(),
+      meta: { ...meta, launchpad_extra: launchpadExtra }
+    });
+    flushHostFeePendingNow();
   }
 
   function textMightBeHostFeeFeed(text) {
@@ -6750,7 +6881,19 @@
                 if (!rt || rt === "text" || rt === "") {
                   text = typeof xhr.responseText === "string" ? xhr.responseText : "";
                 } else if (rt === "json" && xhr.response && typeof xhr.response === "object") {
-                  if (wantHost) {
+                  if (
+                    wantHost &&
+                    (String(url).includes("token_full_info") ||
+                      String(url).includes("/api/dashboard/token/detail"))
+                  ) {
+                    const full = xhr.response;
+                    const debotDetail = String(url).includes("/api/dashboard/token/detail");
+                    scheduleHostFeeIngest(() => {
+                      if (!full.data || typeof full.data !== "object") return;
+                      if (debotDetail) collectHostOnlyFromDebotDetail(full.data);
+                      else collectHostOnlyFromGmgnFullInfo(full.data);
+                    });
+                  } else if (wantHost) {
                     scheduleHostFeeIngest(() => collectHostFeesFromJson(xhr.response));
                   }
                   if (wantSearch) {

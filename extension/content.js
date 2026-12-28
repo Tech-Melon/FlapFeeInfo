@@ -13,6 +13,7 @@
     normalizeCardMarkHandle,
     isGeniusFunSuffix,
     isFourPoolSuffix,
+    isFlapCas20Addr,
     feeEntryIsPureVault,
     geniusCreatorRecvKind,
     geniusDevGetsTax,
@@ -484,6 +485,8 @@
   // Pool/quote prefix by platform (not site pool icons).
   const POOL_PREFIX_DEFAULT = "🪙";
   const POOL_PREFIX_FLAP = "🦋"; // 7777 / 8888
+  /** Flap CAS20 徽章分配段的文字（DOM 里画成带图形的标签，见 buildCas20Chip）。 */
+  const CAS20_LABEL = "CAS20";
   const POOL_PREFIX_FOUR = "🖐️"; // ffff Four.meme
   /** Genius.fun 原生报价在 GMGN 上叫 BNCB，不是 BNB。其它 pair（GENIUS/AMCB/GMEB）跟 qa。 */
   const GENIUS_NATIVE_QUOTE = "BNCB";
@@ -607,7 +610,9 @@
 
   function isHostOnlyPoolAddr(addr) {
     const a = String(addr || "").toLowerCase();
-    return brewAddrSet.has(a) || fourPoolAddrSet.has(a) || isFourPoolSuffix(a);
+    return (
+      brewAddrSet.has(a) || fourPoolAddrSet.has(a) || isFourPoolSuffix(a) || isFlapCas20Addr(a)
+    );
   }
 
   /** 平台已确认后，丢掉另一种平台写下的内存和持久缓存，并拆掉旧徽章。 */
@@ -2227,7 +2232,9 @@
       if (
         hostEntry &&
         !isFeeLoadingEntry(hostEntry) &&
-        (String(hostEntry.quote_symbol || "").trim() || hostFeeAllocationBps(hostEntry) > 0)
+        (String(hostEntry.quote_symbol || "").trim() ||
+          hostFeeAllocationBps(hostEntry) > 0 ||
+          hostEntry.platform === "flap_cas20")
       ) {
         return paintListCardFromCacheFast(card, tok, hostEntry);
       }
@@ -2646,7 +2653,9 @@
       platformInclCreator: "平台（含创作者份额，Dev 不拿税）",
       flapPlatform: "Flap 平台",
       thirdPartyTool: "第三方工具",
-      facPass: "通过 Flap 安心认证"
+      facPass: "通过 Flap 安心认证",
+      standard: "代币标准",
+      cas20Desc: "CAS20（BEP-702 原生代币）· 无代币税"
     },
     en: {
       taxAlloc: "Tax allocation",
@@ -2669,7 +2678,9 @@
       platformInclCreator: "Platform (incl. creator share, no Dev tax)",
       flapPlatform: "Flap Platform",
       thirdPartyTool: "Third-party tool",
-      facPass: "Passed Flap Assurance Check"
+      facPass: "Passed Flap Assurance Check",
+      standard: "Token standard",
+      cas20Desc: "CAS20 (BEP-702 native token) · no token tax"
     }
   };
 
@@ -10376,7 +10387,7 @@
   }
 
   // 必须等于 page-hook.js HOOK_VER（打包脚本会校验），否则每页都会重复注入 page-hook。
-  const PAGE_HOOK_VER = "292";
+  const PAGE_HOOK_VER = "293";
   const PAGE_HOOK_INJECT_LOCK_ATTR = "data-flap-page-hook-inject-at";
   let pageHookBgInjectSent = false;
 
@@ -21153,7 +21164,8 @@
         platformId === "pons_v2" ||
         platformId === "longxyz" ||
         (!platformSpec && raw.__pons_v2 === true);
-      const poolHost = platformId === "brew" || platformId === "four_pool";
+      const poolHost =
+        platformId === "brew" || platformId === "four_pool" || platformId === "flap_cas20";
       const genius = platformId === "geniusfun" || (!platformSpec && raw.__geniusfun === true);
       if (brewAddrSet.has(token) && platformId !== "brew") continue;
       if (fourPoolAddrSet.has(token) && platformId !== "four_pool") continue;
@@ -21211,13 +21223,15 @@
         quote_token: String(raw.quote_token || raw.quote_address || "").toLowerCase(),
         vault_address: String(raw.vault_address || "").toLowerCase(),
         basket_assets: normalizeBasketAssets(raw.basket_assets),
-        __poolOnly: raw.__poolOnly === true || platformId === "four_pool",
+        __poolOnly:
+          raw.__poolOnly === true || platformId === "four_pool" || platformId === "flap_cas20",
         fetched_at: Date.now()
       };
       const entry = normalizeResult(payload);
       if (!entry) continue;
       if (platformSpec) entry.platform = platformSpec.id;
-      entry.__poolOnly = raw.__poolOnly === true || platformId === "four_pool";
+      entry.__poolOnly =
+        raw.__poolOnly === true || platformId === "four_pool" || platformId === "flap_cas20";
       entry.__pons_v2 = ponsHost;
       entry.__geniusfun = genius && platformId !== "brew";
       if (entry.platform === "longxyz" && token) {
@@ -22500,6 +22514,10 @@
 
   function buildFeeLabel(entry, domQuoteSymbol, token) {
     const prefs = displayPrefs || DEFAULT_DISPLAY_PREFS;
+    // Flap CAS20 没有代币税：分配段固定写 CAS20（徽章 🦋BNB | CAS20，DOM 里画成图形标签）。
+    if (entry && entry.platform === "flap_cas20" && hostFeeAllocationBps(entry) <= 0) {
+      return CAS20_LABEL;
+    }
     if (
       entry &&
       (entry.platform === "four_pool" ||
@@ -23103,6 +23121,9 @@
       .join(" ");
     const tipModel = buildTipModel(entry, quoteSymbol, label, tok);
     tipModel.fac = Boolean(parts.facPart);
+    // CAS20 分配段画成图形标签（applyBadgeUi），文字仍是 CAS20，label / feeSig 比较不受影响。
+    const cas20 = entry.platform === "flap_cas20" && parts.feePart === CAS20_LABEL;
+    tipModel.cas20 = cas20;
     // Legacy plain title kept for rare code paths; UI uses custom tooltip.
     const title = tipModel.titleLines.join("\n");
     const awaitChain =
@@ -23121,11 +23142,53 @@
       poolPart: parts.poolPart,
       feePart: parts.feePart,
       facPart: parts.facPart,
+      cas20,
       poolColor,
       divColor,
       borderColor,
       isLoading: awaitChain
     };
+  }
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  /**
+   * CAS20 图形标签：六边形代币轮廓 + 实心菱形（BNB Chain 原生代币）+ 小号「CAS20」。
+   * SVG 里不放 <title>：textContent 必须仍等于 label（稳定判断比的是文字）。
+   */
+  function buildCas20Chip() {
+    const chip = document.createElement("span");
+    chip.className = "gmgn-fee-mode-icon__cas20";
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 12 12");
+    svg.setAttribute("width", "10");
+    svg.setAttribute("height", "10");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const hex = document.createElementNS(SVG_NS, "polygon");
+    hex.setAttribute("points", "6,0.9 10.5,3.45 10.5,8.55 6,11.1 1.5,8.55 1.5,3.45");
+    hex.setAttribute("fill", "none");
+    hex.setAttribute("stroke", "currentColor");
+    hex.setAttribute("stroke-width", "1.3");
+    hex.setAttribute("stroke-linejoin", "round");
+    const dia = document.createElementNS(SVG_NS, "polygon");
+    dia.setAttribute("points", "6,3.5 8.5,6 6,8.5 3.5,6");
+    dia.setAttribute("fill", "currentColor");
+    svg.append(hex, dia);
+    const txt = document.createElement("span");
+    txt.className = "gmgn-fee-mode-icon__cas20-text";
+    txt.textContent = CAS20_LABEL;
+    chip.append(svg, txt);
+    return chip;
+  }
+
+  function fillFeePart(feeEl, text, presentation) {
+    if (presentation && presentation.cas20 && text === CAS20_LABEL) {
+      feeEl.textContent = "";
+      feeEl.appendChild(buildCas20Chip());
+      return;
+    }
+    fillBadgeLabelText(feeEl, text, (presentation && presentation.basketPair) || null);
   }
 
   /** Fill label node; mute "&" between basket tickers so SPCX / TSLA stand out. */
@@ -23247,6 +23310,7 @@
         `${model.poolPrefix || POOL_PREFIX_DEFAULT}${model.quoteSymbol}`
       );
     }
+    if (model.cas20) appendTipKv(root, tipT("standard"), tipT("cas20Desc"));
 
     const segs = Array.isArray(model.segments) ? model.segments : [];
     if (segs.length) {
@@ -23513,6 +23577,8 @@
     ) {
       return Core.taxDetailUrl("four_pool", ca, uiLang);
     }
+    // CAS20 不是税收代币，taxinfo 页只有「不是税收代币」，跳代币页。
+    if (isFlapCas20Addr(ca)) return Core.taxDetailUrl("flap_cas20", ca, uiLang);
     let platform = "";
     if (longxyzAddrSet.has(ca)) platform = "longxyz";
     else if (isGeniusFunToken(ca)) platform = "geniusfun";
@@ -23680,7 +23746,7 @@
       sepEl.textContent = " | ";
       const feeEl = document.createElement("span");
       feeEl.className = "gmgn-fee-mode-icon__fee";
-      fillBadgeLabelText(feeEl, feePart, presentation.basketPair || null);
+      fillFeePart(feeEl, feePart, presentation);
       textEl.append(poolEl, sepEl, feeEl);
     } else if (poolPart) {
       const poolEl = document.createElement("span");
@@ -23690,11 +23756,7 @@
     } else {
       const feeEl = document.createElement("span");
       feeEl.className = "gmgn-fee-mode-icon__fee";
-      fillBadgeLabelText(
-        feeEl,
-        presentation.facPart ? feePart || "" : label || "",
-        presentation.basketPair || null
-      );
+      fillFeePart(feeEl, presentation.facPart ? feePart || "" : label || "", presentation);
       textEl.appendChild(feeEl);
     }
     // textEl.textContent 必须等于 label（feeSig / 稳定判断都比这个）。
