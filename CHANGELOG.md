@@ -2,6 +2,11 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.34**：Flap 金库 / 营销币先画宿主数据，市值 ≥ $8k 再后台核对（方案 C）。
+  - **现象**（js-mcp 2026-12-28，GMGN 战壕 83 秒）：0.9.31 起 Flap 币宿主标了金库或有营销份额就一律等 `/modes`、画 ⏳。新创建列的金库币每枚 ⏳ 0.7–1.2s（个别 pending 退避到 11–12s），非金库 0ms；这段时间的 `/modes` 几乎全是新创建列 $2–5k 的金库币，每次 1–2 枚、多数现场查链 500–900ms。0.9.27 的「市值 ≥ $8k」只管 FAC 补问，金库先走 `/modes` 后这道门实际不再触发
+  - **改法**：`hostFeeNeedsChainConfirm` 改成 `hostFlapVaultLike`。`hostFeeCanSkipModes` 对这类宿主条目只看能不能画（`hostVaultPaintable`：同普通齐套，零地址原生池按 BNB 算），能画就不打 `/modes`、不画 ⏳；`hostPartialAwaitingModes` 底池名齐了就不画 ⏳。`noteHostVerifyCandidate`：卡片市值 ≥ $8k（`HOST_VERIFY_MC_MIN_USD`）或就是当前 K 线页的币，本标签页问一次 `wantRevalidate`，链上结果照常覆盖宿主条目（🎁 发什么币、🛡FAC、漏标的金库都会改对）；`sweepHostVerifyCandidates` 每 5s 巡视口，市值后来涨过 $8k 的也补上；回 pending / missing 时 `retryHostEntryPending` 按 600/1400/2800ms 再问
+  - **代价**：市值 < $8k 的币只按宿主口径画，宿主把金库写成营销时会显示 👨‍🍳（0.9.31 前的行为），涨过 $8k 或点进 K 线后改对
+  - js-mcp 验收：GMGN 战壕 85 秒新出 25 枚（金库 14 枚）徽章 0–96ms 出现、0 个 ⏳；同期 `/modes` 请求从 42 次降到 0 次（页面加载时 1 次）。把两枚 $2.5k 金库卡的市值改成 $9.9K，5s 内巡检发出 `/modes`（带 `fac_need`）；点进 $2.5k 金库币 K 线，顶栏直接出 `🦋BNB | 🎁→BNB`、随后核对一次；已有链上缓存的 ≥ $8k 金库（`🎁→BNB 🛡️FAC`）不重复请求。Debot 战壕 25 枚无卡住，金库 ⏳ 只出现在页面首帧（≤ 240ms）
 - **0.9.33**：CAS20 图形标签改成 RWA 主题，并对齐徽章文字。
   - **图标**：CAS20（BEP-702）面向稳定币和 RWA，标签图标从六边形代币改成柱式建筑（屋顶 + 三根柱 + 台基，`CAS20_ICON_SHAPES`），BNB 黄。
   - **位置**（js-mcp 实测）：0.9.32 的标签带 1px 边框、`vertical-align: 1px`，徽章从 18px 撑到 19.5px，标签中线比 `🦋BNB` 文字高 1.5px，在一排徽章里显得突出。改为无边框底纹、固定 12px 高、`vertical-align: top` + 上提 0.5px：GMGN 战壕 8 枚、Debot 战壕 8 枚、两站 K 线顶栏的 CAS20 徽章都是 18px（与其它徽章一致），标签与文字中线差 0px，顶栏徽章与地址行中线差 0px；`textContent` 仍等于 `feeSig`

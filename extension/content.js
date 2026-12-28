@@ -1812,8 +1812,9 @@
       return hostFeeAllocationBps(entry) > 0 || entry.mode === "unknown";
     }
     if (entry.source_host) {
-      // 0.9.31：Flap 非金库、有营销份额的宿主数据不可信（可能是漏标的金库 / 慈善基金），必须等链上。
-      if (hostFeeNeedsChainConfirm(entry)) return false;
+      // 0.9.33 方案 C：Flap 金库 / 营销宿主条目先画宿主数据（不画 ⏳、不打 /modes），
+      // 市值 ≥ $8k（或当前 K 线页）再后台核对一次（noteHostVerifyCandidate）。
+      if (hostFlapVaultLike(entry)) return hostVaultPaintable(entry);
       if (hostFeePaintComplete(entry)) return true;
       // 0.9.30：战壕也认零地址原生池（0.9.29 只在搜索里认）。
       return hostZeroQuoteReady(entry);
@@ -2001,17 +2002,43 @@
   }
 
   /**
-   * 0.9.31：Flap 币宿主写「营销」、没标金库时不能只信宿主。js-mcp 2026-12-26 抽 452 枚：
-   * 53 枚链上其实是 🎁 金库（47 枚收款地址 6666，6 枚是不带 6666 的老金库，如 QLM `…62cb7777`）；
-   * 营销地址若是 Giggle / 币安慈善基金，链上也会改判。这类币一律等 /modes，期间画 ⏳（最多
-   * HOST_PARTIAL_LOADING_MAX_MS），不先画宿主的 👨‍🍳。Four（ffff）没有金库，宿主口径与链上一致，不受影响。
-   * Flap 纯分红 / 销毁 / 回流（没有营销、不是金库）仍可直接画。
+   * Flap 宿主条目带金库或营销份额：宿主口径可能不准（js-mcp 2026-12-26 抽 452 枚，53 枚「营销」链上其实是 🎁 金库；
+   * 金库发什么币、🛡FAC 只有链上有）。0.9.31 起这类币一律等 /modes、画 ⏳，新创建列每枚多等 0.7–1.2s，
+   * 而且市值几千刀的新币也全打后端。0.9.33 改成方案 C：先画宿主数据，市值 ≥ $8k 再后台核对（hostVerify）。
+   * Four（ffff）没有金库；Flap 纯分红 / 销毁 / 回流不在此列。
    */
-  function hostFeeNeedsChainConfirm(entry) {
+  function hostFlapVaultLike(entry) {
     if (!entry || !entry.source_host || entry.platform !== "flap") return false;
     if (entry.__pons_v2 === true || entry.__poolOnly === true || isGeniusFeeEntry(entry)) return false;
-    // 宿主已标金库的也要等：金库发什么币（🎁→USDT / →QQQB / 📈篮子）和 🛡FAC 只有链上有。
     return entry.is_vault === true || (Number(entry.market_bps) || 0) > 0;
+  }
+
+  /** 金库 / 营销宿主条目能不能直接画：同普通齐套口径，零地址原生池按 BNB 算（hostZeroQuoteReady 不收金库）。 */
+  function hostVaultPaintable(entry) {
+    if (hostFeePaintComplete(entry)) return true;
+    if (!quoteTokenConfirmedNative(entry.quote_token || entry.quote_address || "")) return false;
+    if (!quoteSymbolLooksNative(entry.quote_symbol)) return false;
+    return hostFeePaintComplete(Object.assign({}, entry, { quote_token: WBNB_ADDRESS }));
+  }
+
+  /** 方案 C 的后台核对：本标签页已问过的币（token → 首次问的时间），pending / missing 时补问用。 */
+  const HOST_VERIFY_MC_MIN_USD = 8000;
+  const hostVerifyAsked = new Map();
+
+  /**
+   * 画徽章 / 巡检时调用：宿主画出的 Flap 金库 / 营销币，卡片市值 ≥ $8k（或就是当前 K 线页的币）
+   * 才问一次 /modes。结果回来照常覆盖宿主条目（含 🎁 发什么币与 🛡FAC）。不画 ⏳。
+   */
+  function noteHostVerifyCandidate(card, token, entry) {
+    const tok = String(token || "").toLowerCase();
+    if (!hostFlapVaultLike(entry) || hostVerifyAsked.has(tok)) return;
+    if (!isBadgeAccessAllowed()) return;
+    const onPage = extractTokenFromUrl() === tok;
+    if (!onPage && !(cardMarketCapUsd(card) >= HOST_VERIFY_MC_MIN_USD)) return;
+    hostVerifyAsked.set(tok, Date.now());
+    while (hostVerifyAsked.size > 2000) hostVerifyAsked.delete(hostVerifyAsked.keys().next().value);
+    debugInfo("host-verify:ask", { token: tok, onPage });
+    wantRevalidate(tok, false);
   }
 
   /**
@@ -2086,13 +2113,14 @@
    * 弹层也不会再扫，于是 🎁 金库币一直停在宿主的 👨🍳 / ⏳（js-mcp：LION、MK 两枚 6666 金库）。
    * 这里只给搜索弹层里的币补问，按 GMGN pending 快表最多 3 次，之后交给扫卡。
    */
-  // 0.9.31：战壕里等链上确认的 Flap 营销币（hostFeeNeedsChainConfirm）同样补问，否则 ⏳ 要等下一条宿主推送。
+  // 0.9.33：后台核对（hostVerifyAsked）的金库 / 营销币回 pending / missing 同样补问（宿主徽章已画，不画 ⏳）。
   const hostPendingRetries = new Map();
   function retryHostEntryPending(token) {
     const tok = String(token || "").toLowerCase();
     if (!tok) return;
     const search = searchOverlayModesTokens.has(tok);
-    if (!search && !hostFeeNeedsChainConfirm(modeCache.get(tok))) return;
+    const verify = hostVerifyAsked.has(tok);
+    if (!search && !verify) return;
     const n = (hostPendingRetries.get(tok) || 0) + 1;
     if (n > GMGN_PENDING_RETRY_EARLY_MS.length) return;
     hostPendingRetries.set(tok, n);
@@ -2100,6 +2128,12 @@
       hostPendingRetries.delete(hostPendingRetries.keys().next().value);
     }
     window.setTimeout(() => {
+      // 后台核对：宿主条目已可直接画（tokenNeedsModesFetch 为 false），链上结果还没落地就再问一次。
+      if (verify && !search) {
+        const cur = modeCache.get(tok);
+        if (cur && cur.source_host) wantRevalidate(tok, false);
+        return;
+      }
       if (!tokenNeedsModesFetch(tok)) return;
       if (searchOverlayModesTokens.has(tok)) queueSearchOverlayModes(tok);
       else if (!requestQueue.has(tok)) queueToken(tok, { forceModes: true });
@@ -3324,11 +3358,35 @@
     }
   }
 
+  /**
+   * 0.9.33 方案 C：已画好的宿主金库 / 营销徽章不再走 renderMode，市值后来涨过 $8k 也要后台核对。
+   * 每 5s 看一遍视口里的徽章（≤40 个），只对仍是宿主条目、还没问过的币。
+   */
+  function sweepHostVerifyCandidates() {
+    if (!isTabVisible() || !isBadgeAccessAllowed()) return;
+    const icons = document.querySelectorAll(`[${ICON_DATA}="1"]:not([data-fee-loading="1"])`);
+    const vh = window.innerHeight;
+    let seen = 0;
+    for (const icon of icons) {
+      if (seen >= FAC_SWEEP_MAX) break;
+      const tok = String(icon.dataset.feeToken || "").toLowerCase();
+      if (!/^0x[a-f0-9]{36}(7777|8888)$/.test(tok) || hostVerifyAsked.has(tok)) continue;
+      const entry = modeCache.get(tok);
+      if (!hostFlapVaultLike(entry)) continue;
+      const r = icon.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > vh || r.width < 2) continue;
+      seen += 1;
+      const card = icon.closest(`[${CARD_DATA}]`) || icon.parentElement;
+      noteHostVerifyCandidate(card, tok, entry);
+    }
+  }
+
   loadFacStore();
   window.setInterval(() => {
     void runFacSoloQuery();
   }, FAC_SOLO_TICK_MS);
   window.setInterval(sweepFacCandidates, FAC_SWEEP_MS);
+  window.setInterval(sweepHostVerifyCandidates, FAC_SWEEP_MS);
 
   /** 徽章放不下 🛡️FAC 就换成 🛡️：读写分帧，只量带 FAC 的徽章。 */
   const facMeasureQueue = new Set();
@@ -16410,6 +16468,7 @@
     });
     missingSet.forEach((t) => {
       if (!modeCache.has(t) && !pendingSet.has(t)) deferTokenRetry(t, "missing");
+      else if (!pendingSet.has(t) && hostVerifyAsked.has(t)) retryHostEntryPending(t);
     });
     // 请求了但结果里既无 results 也无 missing/pending
     tokens.forEach((t) => {
@@ -22965,8 +23024,8 @@
    */
   function hostPartialAwaitingModes(entry, quoteSymbol, tok) {
     if (!entry || !entry.source_host) return false;
-    // 0.9.31：底池名齐了也不先画宿主的 👨‍🍳（可能是漏标的金库），等链上确认。
-    if (quoteSymbol && !hostFeeNeedsChainConfirm(entry)) return false;
+    // 0.9.33：金库 / 营销宿主条目底池名齐了就直接画（0.9.31 曾强制等链上），≥ $8k 后台核对。
+    if (quoteSymbol) return false;
     if (entry.__pons_v2 === true || entry.__poolOnly === true) return false;
     if (isGeniusFeeEntry(entry, tok)) return false;
     if (hostFeeAllocationBps(entry) <= 0) return false;
@@ -23073,6 +23132,7 @@
     }
     // K 线顶栏 / 弹层不一定走 renderMode：当前页就是这枚币时不看市值，也登记补问。
     noteFacCandidate(null, tok, entry);
+    noteHostVerifyCandidate(null, tok, entry);
     const parts = buildDisplayParts(entry, quoteSymbol, tok);
     const label = parts.label;
     const basketAssets = getBasketAssetsForDisplay(entry);
@@ -23911,7 +23971,10 @@
       : resolveQuoteSymbol(card, entry);
     const presentation = computeBadgePresentation(entry, quoteSymbol, tok);
     const { label } = presentation;
-    if (!presentation.isLoading) noteFacCandidate(card, tok, entry);
+    if (!presentation.isLoading) {
+      noteFacCandidate(card, tok, entry);
+      noteHostVerifyCandidate(card, tok, entry);
+    }
     const pos = getActiveBadgePosition(card);
     const wantMode = pos.enabled ? "absolute" : "default";
 
