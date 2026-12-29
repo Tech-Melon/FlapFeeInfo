@@ -2,6 +2,12 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.36**：搜索里的 CAS20 —— Debot 新搜索接口补上徽章，GMGN 开着「Flap Tax」筛选也能搜到。
+  - **Debot 搜索没徽章**（js-mcp 2026-12-29）：Debot 输入搜索从 `GET /api/market/search` 换成 `POST /api/search`，回包 `data.tokens[]` 的地址和链只在 `meta` 里（`meta.{chain,address,launchpad,launchpad_extra}`）。`searchOverlayUrlLooksUseful` 不认新地址，`collectBscTaxSearchTokens` 只读顶层 `address` / `chain`，整包宿主数据都没收。普通币搜索照样走 `/modes` 不受影响；CAS20 不打 `/modes`、只靠宿主数据，于是只有战壕里见过的几枚有徽章（搜「CAS20」时 `…d38a6640d84e3d7777`、`…7a46a9e34d251f7777` 空白）。改法：认 `/api/search`；`meta.address` 有、顶层没有时浅拷一份补到顶层，后面的 Debot 行解析不用改。搜索框屏蔽也重新拿到收款地址
+  - **GMGN「Flap Tax」筛选搜不到 CAS20**：GMGN 把 CAS20 标成 `launchpad_platform: "flap_pve"`，而搜索弹层的「Flap Tax」芯片只带 `launchpad_platforms: ["flap","flap_stocks"]`。开着芯片搜 FFE900，结果从 50 条降到 5 条，`…adfaa75f6398127777` 等 CAS20 一个都没有（芯片状态存在 localStorage `search_pinned_launchpads_v1`，开一次之后一直生效）。挡了两层：服务端按请求体筛，GMGN 前端拿到回包还按自己的筛选状态再过一遍（`launchpad_platforms.includes(coin.launchpad_platform)`）。改法：`search_v4` 请求体筛选里有 `flap`、没有 `flap_pve` 时补上 `flap_pve`（`gmgnSearchBodyWithCas20`）；只对这一个 XHR 在实例上覆盖 `responseText` / `response`，把回包里 Flap CAS20（`isFlapCas20Addr`）的 `launchpad_platform` 改成 `flap`（`gmgnSearchTextWithCas20` / `overrideGmgnSearchXhrResponse`）。没开筛选的请求不动；其它 `flap_pve` 币仍按 GMGN 原样筛掉
+  - `HOOK_VER` / `PAGE_HOOK_VER` 294
+  - js-mcp 验收：GMGN 开「Flap Tax」搜 FFE900 从 5 条 / 0 个 CAS20 变成 41 条 / 36 个 CAS20，`…98127777` 排第 1、`🦋BNB | CAS20`；不开筛选请求体不变。Debot 搜「CAS20」Flap CAS20 全部出徽章（`…d38a…7777` `🦋FXION | CAS20`），按地址搜 `…d9f229e196f6227777` 出 `🦋BNCB | CAS20`；Debot 开 Flap 筛选（`{"bsc":{"launchpads":["flap"]}}`）本来就能搜到，不用改
+  - Worker / 后端不改
 - **0.9.35**：FAC 变更实时下发（WebSocket），审计通过后不用刷新页面。
   - **现象**（2026-12-28，PACKS `0x98c1…7777`）：22:55 第一次查链未通过，23:08:47 链上单币审计通过；后端 1s 内收到事件、23:08:49 推送 Worker 成功，但插件要隔几十秒、甚至刷新页面才出 `🛡️FAC`
   - **原因**：0.9.27 起 Worker → 插件这一段从来不是推送，FAC 变更只搭在 `/modes` 回包里（`fac_rev` / `fac_items`）。0.9.34 起战壕几乎不发 `/modes`；本地已有「未通过」结果的币也不再补问（`facByToken.has`），K 线页也不会触发请求，只有刷新页面时的那一批 `/modes` 才把增量带回来

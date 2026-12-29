@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 293;
+  const HOOK_VER = 294;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -2076,8 +2076,110 @@
     if (/\/search\/(token|coin|meme)/i.test(u)) return true;
     // Debot 搜索弹层：输入后的结果，以及打开弹层时的热门列表。不要把代币详情 progress 算进来。
     if (/\/api\/market\/search/i.test(u)) return true;
+    // 2026-12 起 Debot 输入搜索改成 POST /api/search（data.tokens[].meta.address）
+    if (/\/api\/search(?:[?#]|$)/i.test(u)) return true;
     if (/dashboard\/chain\/recommend\/hot_token/i.test(u)) return true;
     return false;
+  }
+
+  /**
+   * GMGN 搜索弹层的「Flap Tax」筛选只带 launchpad_platforms ["flap","flap_stocks"]，
+   * Flap CAS20 的 launchpad_platform 是 flap_pve，整条被服务端排除
+   * （js-mcp 2026-12-29：开着 Flap Tax 搜 FFE900，结果里 0 个 0xca52…，找不到 …adfaa75f6398127777）。
+   * 筛选里有 flap 就补上 flap_pve；其它请求体原样返回。
+   */
+  function gmgnSearchBodyWithCas20(url, body) {
+    if (typeof body !== "string" || body.indexOf("launchpad_platforms") === -1) return body;
+    if (!/\/search_v\d+/i.test(String(url || ""))) return body;
+    try {
+      const json = nativeJsonParse(body);
+      const bsc = json && json.chain_filters && json.chain_filters.bsc;
+      const list = bsc && bsc.launchpad_platforms;
+      if (!Array.isArray(list) || list.indexOf("flap") === -1 || list.indexOf("flap_pve") !== -1) {
+        return body;
+      }
+      bsc.launchpad_platforms = list.concat("flap_pve");
+      return JSON.stringify(json);
+    } catch (_e) {
+      return body;
+    }
+  }
+
+  /**
+   * 只补请求不够：GMGN 前端拿到回包后还会按自己的筛选状态再过一遍
+   * （`launchpad_platforms.includes(coin.launchpad_platform)`），flap_pve 照样被丢。
+   * 补过请求的那一个 XHR，把回包里 Flap CAS20 的 launchpad_platform 改成 flap。
+   */
+  /** 原地改 json.data.coins，返回有没有改动。 */
+  function gmgnSearchMarkCas20AsFlap(json) {
+    const coins = json && json.data && json.data.coins;
+    if (!Array.isArray(coins)) return false;
+    let changed = false;
+    for (let i = 0; i < coins.length; i += 1) {
+      const c = coins[i];
+      if (c && c.launchpad_platform === "flap_pve" && isFlapCas20Addr(c.address)) {
+        c.launchpad_platform = "flap";
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function gmgnSearchTextWithCas20(text) {
+    if (typeof text !== "string" || text.indexOf("flap_pve") === -1) return text;
+    try {
+      const json = nativeJsonParse(text);
+      return gmgnSearchMarkCas20AsFlap(json) ? JSON.stringify(json) : text;
+    } catch (_e) {
+      return text;
+    }
+  }
+
+  /** 实例上覆盖 responseText / response，只影响这一个搜索 XHR；底层仍走原型 getter（可能已是过滤后的文本）。 */
+  function overrideGmgnSearchXhrResponse(xhr) {
+    const proto = XMLHttpRequest.prototype;
+    const rtDesc = Object.getOwnPropertyDescriptor(proto, "responseText");
+    const respDesc = Object.getOwnPropertyDescriptor(proto, "response");
+    if (!rtDesc || typeof rtDesc.get !== "function") return;
+    let cachedRaw = null;
+    let cachedText = null;
+    const patchedText = () => {
+      const raw = rtDesc.get.call(xhr);
+      if (xhr.readyState < 4 || typeof raw !== "string") return raw;
+      if (raw !== cachedRaw) {
+        cachedRaw = raw;
+        cachedText = gmgnSearchTextWithCas20(raw);
+      }
+      return cachedText;
+    };
+    try {
+      Object.defineProperty(xhr, "responseText", {
+        configurable: true,
+        get: patchedText
+      });
+      if (respDesc && typeof respDesc.get === "function") {
+        Object.defineProperty(xhr, "response", {
+          configurable: true,
+          get: function () {
+            const rt = xhr.responseType || "";
+            if (rt === "json") {
+              const orig = respDesc.get.call(xhr);
+              if (xhr.readyState < 4 || !orig || typeof orig !== "object") return orig;
+              try {
+                gmgnSearchMarkCas20AsFlap(orig);
+              } catch (_j) {
+                // ignore
+              }
+              return orig;
+            }
+            if (rt && rt !== "text") return respDesc.get.call(xhr);
+            return patchedText();
+          }
+        });
+      }
+    } catch (_d) {
+      // ignore
+    }
   }
 
   function hostFeeItemIsDebotRow(item) {
@@ -2099,8 +2201,18 @@
     // 0.9.31：宿主数据每条都要收（尾号 4444 / brew 只靠它画徽章），只给 /modes 预取的 out 封顶 36。
     // 原先满 36 就整段停：搜索 86 条时第 37 个税币之后的 4444 一个徽章都不画（js-mcp：Horse 搜索「哭哭马」）。
     const OUT_MAX = 36;
-    const visit = (c) => {
-      if (!c || typeof c !== "object") return;
+    const visit = (raw) => {
+      if (!raw || typeof raw !== "object") return;
+      // Debot 新搜索 POST /api/search：地址和链只在 meta 里（{meta:{chain,address,launchpad,…},tags,…}），
+      // 补到顶层，后面的 Debot 行解析（debotHostFeeFromRow 等）都读顶层地址。
+      const rawMeta = raw.meta && typeof raw.meta === "object" ? raw.meta : null;
+      const c =
+        rawMeta && !raw.address && !raw.contract && !raw.tokenAddress && !raw.token_address && rawMeta.address
+          ? Object.assign({}, raw, {
+              address: rawMeta.address,
+              chain: raw.chain || rawMeta.chain || ""
+            })
+          : raw;
       const chain = String(c.chain || c.network || c.chain_id || "").toLowerCase();
       if (chain && chain !== "bsc" && chain !== "56") return;
       if (!chain && !isBscPageContext()) return;
@@ -6923,6 +7035,13 @@
           },
           { once: true }
         );
+      }
+      if (wantSearch) {
+        const patched = gmgnSearchBodyWithCas20(url, body);
+        if (patched !== body) {
+          overrideGmgnSearchXhrResponse(this);
+          return XS.call(this, patched);
+        }
       }
       return XS.apply(this, arguments);
     };

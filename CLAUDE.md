@@ -291,7 +291,7 @@ Genius.fun 尾号（不进上面这条，避免走 Flap Helper）：
 | Robinhood | Long.xyz | `launchpad_platform=longxyz` **且** GMGN 带非空 `tax_allocation`（与 Pons V2 同一条 host-fee 通道，`__longxyz` 仅用于点击跳 `app.long.xyz/tokens/{ca}`）；缺数据不画、不 ⏳ | 不打 |
 | BSC | Brew | `launchpad` 精确 `brew`（尾号常 6666，不得当 Genius） | 不打。GMGN host-fee：无 `s_tal` 只画底池，有 `s_tal` 再画分配 |
 | BSC | Four 已迁移底池 | 尾号 `4444`（launchpad 仍可是 fourmeme） | 不打。只画 🖐️ 底池，不画 ❓️ / ⏳；点击 four.meme |
-| BSC | Flap CAS20 | 地址 `^0xca520000000000000000[0-9a-f]{16}(8888\|7777)$`（`Core.isFlapCas20Addr`；仍在上面的 Flap 正则里，靠 `isHostOnlyPoolAddr` 挡掉 `/modes`）。宿主旁证：GMGN `standard:"cas20"`、Debot `tags` 含 `cas20` | 不打。`🦋{底池} \| CAS20`（分配段是 SVG 图形标签 `buildCas20Chip`：RWA 柱式建筑图标 + 小号 CAS20，无边框 12px 高，与徽章文字中线对齐；文字仍是 CAS20）；底池优先 `launch_quote_address`（GMGN 搜索的 `quote_address` 是当前主交易对） |
+| BSC | Flap CAS20 | 地址 `^0xca520000000000000000[0-9a-f]{16}(8888\|7777)$`（`Core.isFlapCas20Addr`；仍在上面的 Flap 正则里，靠 `isHostOnlyPoolAddr` 挡掉 `/modes`）。宿主旁证：GMGN `standard:"cas20"`、Debot `tags` 含 `cas20` | 不打。`🦋{底池} \| CAS20`（分配段是 SVG 图形标签 `buildCas20Chip`：RWA 柱式建筑图标 + 小号 CAS20，无边框 12px 高，与徽章文字中线对齐；文字仍是 CAS20）；底池优先 `launch_quote_address`（GMGN 搜索的 `quote_address` 是当前主交易对）。GMGN 平台名是 `flap_pve`：搜索弹层开「Flap Tax」时 page-hook 给 `search_v4` 请求补 `flap_pve`、回包里 CAS20 改报 `flap`，否则搜不到（0.9.36） |
 
 K 线顶栏的宿主数据（0.9.32）：CAS20 / 4444 / brew 没有 `/modes` 可等。GMGN K 线拉 `mrwapi/v2/token_full_info`（不再打 `token_fee_info`），Debot 顶栏纤维只有 `{chain,address}`，所以 page-hook 单独解析这两个响应：`collectHostOnlyFromGmgnFullInfo` / `collectHostOnlyFromDebotDetail`（`/api/dashboard/token/detail`），只处理 `isHostOnlyDetailToken`（CAS20、4444、`launchpad=brew`），不进通用解析，Flap / Four 税币照旧等 `/modes`。
 
@@ -429,7 +429,7 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 
 | 站点 | 识别方式 |
 |------|----------|
-| Debot / Gungnir | 战壕 `[aria-label*="流动池"]` / `img[alt]`（如 `BNB 流动池`）；**搜索弹层不走 host-fee / tokenPair 快路径，只等 `/modes`**（GMGN 搜索 0.9.16 起相反：`search_v4` 的 `tax_allocation` 齐套就不打 `/modes`；0.9.29 起零地址底池 `0x0…0` 在搜索里按 BNB 算齐套（0.9.30 起战壕也一样，`hostZeroQuoteReady`；只认 GMGN）；0.9.34 起 Flap 币宿主有营销份额或标了金库的先画宿主数据、不画 ⏳、不打 `/modes`（`hostFlapVaultLike` / `hostVaultPaintable`），卡片市值 ≥ $8k 或就是当前 K 线页的币再后台核对一次（`noteHostVerifyCandidate` + `sweepHostVerifyCandidates`，`wantRevalidate`，pending / missing 按 600/1400/2800ms 补问），链上结果覆盖宿主条目；0.9.31–0.9.33 曾一律等 `/modes` 画 ⏳（新创建列每枚多等 0.7–1.2s、几千刀的新币也全打后端）；搜索的 `/modes` 走热通道不排在战壕主批后面）。已画出的非 BNB 底池不得被空 DOM 默认 BNB 回退 |
+| Debot / Gungnir | 战壕 `[aria-label*="流动池"]` / `img[alt]`（如 `BNB 流动池`）；**搜索弹层不走 host-fee / tokenPair 快路径，只等 `/modes`**（只用宿主数据的 CAS20 / 4444 / brew 除外；Debot 输入搜索 2026-12 起是 `POST /api/search`，地址在 `data.tokens[].meta.address`，0.9.36 起认；GMGN 搜索 0.9.16 起相反：`search_v4` 的 `tax_allocation` 齐套就不打 `/modes`；0.9.29 起零地址底池 `0x0…0` 在搜索里按 BNB 算齐套（0.9.30 起战壕也一样，`hostZeroQuoteReady`；只认 GMGN）；0.9.34 起 Flap 币宿主有营销份额或标了金库的先画宿主数据、不画 ⏳、不打 `/modes`（`hostFlapVaultLike` / `hostVaultPaintable`），卡片市值 ≥ $8k 或就是当前 K 线页的币再后台核对一次（`noteHostVerifyCandidate` + `sweepHostVerifyCandidates`，`wantRevalidate`，pending / missing 按 600/1400/2800ms 补问），链上结果覆盖宿主条目；0.9.31–0.9.33 曾一律等 `/modes` 画 ⏳（新创建列每枚多等 0.7–1.2s、几千刀的新币也全打后端）；搜索的 `/modes` 走热通道不排在战壕主批后面）。已画出的非 BNB 底池不得被空 DOM 默认 BNB 回退 |
 | GMGN RWA/美股 | `img[alt$=" quote icon"]` 或 `/static/quotes/{sym}.png` |
 | GMGN 特殊报价 | `data-icon` / `/static/icons/icon_usd1_*` 等 → `USD1` / `USDT` / `USDC` / `WETH`；Robinhood `icon_robinhoodeth` → `ETH` |
 | GMGN 默认 BNB 池 | **常无图标**（`quote_address=0x0`）；BSC 上无特殊报价时默认 `BNB` |
@@ -483,6 +483,7 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 | GMGN Four 已迁移 `0x366385bbfb24bd6e58ebd486d150cdaff4114444` | 只画 `🖐️BNCB`，不打 `/modes`，不画 ❓️ / ⏳；tooltip 买卖税 0.25% / 0.25%；点击 four.meme。K 线顶栏 GMGN / Debot 也出（0.9.32 前是空的） |
 | GMGN / Debot Flap CAS20 `0xca520000000000000000001775a95899ec007777`（中国神羊，FXION 池） | `🦋FXION \| CAS20`（Debot `🦋FXIon \| CAS20`），战壕、搜索、K 线顶栏都出；不打 `/modes`，不画 ⏳；点击 `flap.sh/bnb/{ca}` |
 | GMGN 搜索 CAS20 `0xca520000000000000000002369a2fb014f367777`（吉祥羊） | `🦋BNB \| CAS20`（搜索 `quote_address` 是 USDT，必须按 `launch_quote_address`） |
+| GMGN 搜索弹层开「Flap Tax」搜 `FFE900`；Debot 搜 `FFE900` | `0xca52000000000000000000adfaa75f6398127777` 在结果里、`🦋BNB \| CAS20`（GMGN 开筛选时 0.9.36 前 0 个 CAS20；Debot 0.9.36 前没在战壕见过的 CAS20 无徽章） |
 | GMGN brew `0xb1b798c76a9f7bc6f5002dd72c23cf0d64b76666` | `🪙BNB`。无 `s_tal` 不画分红、不打 `/modes`、不跳转；尾号 6666 且 `launchpad=brew`，不是 Genius |
 | GMGN Flap 外盘 `0x1501ee216eed4470ae89d0ae6310954c1e617777`（s_tal `dividend 0.9 / marketing 0.1` + `marketing_recipients`=Flap Platform `0x8a08…ab0e`） | `🦋FXION \| 💎→FXION`（对齐链上 10000）；悬浮窗 💎 90% + 🦋 Flap 平台 10%；禁止 `👨‍🍳10%`，资金接收屏蔽不得藏 |
 | GMGN Flap 外盘 `0xa45823a5f8013413bfa4082e352aa65b115f7777` / `0x24da547856f292b22b5f36fa05341e85de0e7777`（WSS 数字格式） | `🦋NVDAB \| 💎→NVDAB` / `🦋XAUt0 \| 💎→XAUt0`（实际代币名；0.9.18 及以前剥成 NVDA / XAUT）；悬浮窗同上 |
