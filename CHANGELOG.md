@@ -2,6 +2,11 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.37**：与其它扩展（如盯盘伴侣）共存 —— 不再覆盖它们对 `SharedWorker` 的包装。
+  - **原因**：page-hook 顶层把 `window.SharedWorker` 存成 `NativeSharedWorker`，装钩子（`installHostFeePortTap` / 资金接收钩子）时直接 `new NativeSharedWorker`。其它扩展在 page-hook 顶层之后、装钩子之前包装了 `SharedWorker`，就会被本插件的包装整个替换掉，对方的钩子收不到 GMGN / Debot 的 SharedWorker
+  - **改法**：`getBaseSharedWorker()` 在首次装钩子时取当前的 `window.SharedWorker` 当基底并缓存，链式调用对方的包装；当前构造器是本插件自己的包装（带 `__flapFeeHostFeeSw` / `__flapFeeTaxRecv`）时仍用 `NativeSharedWorker`。本插件的两个包装共用同一个基底，不互相嵌套（与以前一样）
+  - `HOOK_VER` / `PAGE_HOOK_VER` 295
+  - Worker / 后端不改
 - **0.9.36**：搜索里的 CAS20 —— Debot 新搜索接口补上徽章，GMGN 开着「Flap Tax」筛选也能搜到。
   - **Debot 搜索没徽章**（js-mcp 2026-12-29）：Debot 输入搜索从 `GET /api/market/search` 换成 `POST /api/search`，回包 `data.tokens[]` 的地址和链只在 `meta` 里（`meta.{chain,address,launchpad,launchpad_extra}`）。`searchOverlayUrlLooksUseful` 不认新地址，`collectBscTaxSearchTokens` 只读顶层 `address` / `chain`，整包宿主数据都没收。普通币搜索照样走 `/modes` 不受影响；CAS20 不打 `/modes`、只靠宿主数据，于是只有战壕里见过的几枚有徽章（搜「CAS20」时 `…d38a6640d84e3d7777`、`…7a46a9e34d251f7777` 空白）。改法：认 `/api/search`；`meta.address` 有、顶层没有时浅拷一份补到顶层，后面的 Debot 行解析不用改。搜索框屏蔽也重新拿到收款地址
   - **GMGN「Flap Tax」筛选搜不到 CAS20**：GMGN 把 CAS20 标成 `launchpad_platform: "flap_pve"`，而搜索弹层的「Flap Tax」芯片只带 `launchpad_platforms: ["flap","flap_stocks"]`。开着芯片搜 FFE900，结果从 50 条降到 5 条，`…adfaa75f6398127777` 等 CAS20 一个都没有（芯片状态存在 localStorage `search_pinned_launchpads_v1`，开一次之后一直生效）。挡了两层：服务端按请求体筛，GMGN 前端拿到回包还按自己的筛选状态再过一遍（`launchpad_platforms.includes(coin.launchpad_platform)`）。改法：`search_v4` 请求体筛选里有 `flap`、没有 `flap_pve` 时补上 `flap_pve`（`gmgnSearchBodyWithCas20`）；只对这一个 XHR 在实例上覆盖 `responseText` / `response`，把回包里 Flap CAS20（`isFlapCas20Addr`）的 `launchpad_platform` 改成 `flap`（`gmgnSearchTextWithCas20` / `overrideGmgnSearchXhrResponse`）。没开筛选的请求不动；其它 `flap_pve` 币仍按 GMGN 原样筛掉

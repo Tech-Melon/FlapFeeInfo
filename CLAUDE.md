@@ -109,7 +109,7 @@ page-hook 钩的宿主传输（都在 `installHostFeeNetworkHooks()` 下）：
 | 传输 | 钩子 | 宿主 |
 |------|------|------|
 | XHR / fetch | `installHostFeeXhrTap` | GMGN `trenches_rank`、`token_fee_info`、`mutil_window_token_security_launchpad`、搜索；Debot REST |
-| SharedWorker port | `installHostFeePortTap` | GMGN 战壕实时推送（`/_next/static/workers/gmgn.*.js`，`pumpRank-mix` 插件消息）。2026-11-24 起是 `columns-fields-v2`：`res.payload.data.columns.{NewCreations,Completing,Completed}`，`kind:"full"` 带 `data[]`，`kind:"patch"` 带 `additions[{mode,data}] / updates[{id,set}] / removals[id] / order{targetLen,replaces[{i,id}]}`，id=`${address}-bsc`；过滤走 `filterNcColumnV2InPlace`（v2 影子 `ncV2`）。旧格式 `newCreations.frame.replaces[]` 解析仍保留；Debot `sharedSocketWorker` |
+| SharedWorker port | `installHostFeePortTap` | GMGN 战壕实时推送（`/_next/static/workers/gmgn.*.js`，`pumpRank-mix` 插件消息）。2026-11-24 起是 `columns-fields-v2`：`res.payload.data.columns.{NewCreations,Completing,Completed}`，`kind:"full"` 带 `data[]`，`kind:"patch"` 带 `additions[{mode,data}] / updates[{id,set}] / removals[id] / order{targetLen,replaces[{i,id}]}`，id=`${address}-bsc`；过滤走 `filterNcColumnV2InPlace`（v2 影子 `ncV2`）。旧格式 `newCreations.frame.replaces[]` 解析仍保留；Debot `sharedSocketWorker`。构造器基底取首次装钩子时的 `window.SharedWorker`（`getBaseSharedWorker`，0.9.37），链式调用其它扩展的包装，不绕过它们 |
 | WebSocket | `installHostFeeWebSocketTap` | 主线程直连（GMGN 设了 `disableShareWorker`、或 Debot portal-ws） |
 
 GMGN 列表数据的三种接收方式（js-mcp 2026-11-24，`_app` 的 `Signal.initMode` / `WorkerClient.onDegraded`）：

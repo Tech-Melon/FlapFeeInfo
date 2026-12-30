@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 294;
+  const HOOK_VER = 295;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -129,6 +129,17 @@
 
   const NativeWebSocket = window.WebSocket;
   const NativeSharedWorker = window.SharedWorker;
+  // 其它扩展（如盯盘伴侣）可能在本脚本顶层之后、本脚本装钩子之前包装 SharedWorker。
+  // 首次装钩子时再取当前构造函数，链式调用而不是绕过它们；本脚本自己的两个包装共用同一个基底，互不嵌套。
+  let baseSharedWorker = null;
+  function getBaseSharedWorker() {
+    if (!baseSharedWorker) {
+      const current = window.SharedWorker;
+      const ownWrapper = current && (current.__flapFeeHostFeeSw || current.__flapFeeTaxRecv);
+      baseSharedWorker = typeof current === "function" && !ownWrapper ? current : NativeSharedWorker;
+    }
+    return baseSharedWorker;
+  }
   const NativeMessagePortOnmessage = Object.getOwnPropertyDescriptor(
     MessagePort.prototype,
     "onmessage"
@@ -6819,12 +6830,13 @@
     window.__flapFeeHostFeePortTap = HOOK_VER;
     // 只钩 GMGN/Debot 列表 SharedWorker 的 port。不要改 MessagePort 原型：
     // 全站 Port/start 会把行情、分析、其它 worker 的每条消息都 ingest 一遍。
-    if (typeof NativeSharedWorker === "function" && !window.SharedWorker.__flapFeeHostFeeSw) {
+    const HostFeeBaseSharedWorker = getBaseSharedWorker();
+    if (typeof HostFeeBaseSharedWorker === "function" && !window.SharedWorker.__flapFeeHostFeeSw) {
       function FlapHostFeeSharedWorker(scriptURL, options) {
         const sw =
           options !== undefined
-            ? new NativeSharedWorker(scriptURL, options)
-            : new NativeSharedWorker(scriptURL);
+            ? new HostFeeBaseSharedWorker(scriptURL, options)
+            : new HostFeeBaseSharedWorker(scriptURL);
         const useful = sharedWorkerUrlLooksUseful(scriptURL);
         if (!useful) return sw;
         try {
@@ -6886,8 +6898,8 @@
         return sw;
       }
       try {
-        FlapHostFeeSharedWorker.prototype = NativeSharedWorker.prototype;
-        Object.setPrototypeOf(FlapHostFeeSharedWorker, NativeSharedWorker);
+        FlapHostFeeSharedWorker.prototype = HostFeeBaseSharedWorker.prototype;
+        Object.setPrototypeOf(FlapHostFeeSharedWorker, HostFeeBaseSharedWorker);
       } catch (_p) {
         // ignore
       }
@@ -8889,12 +8901,13 @@
     }
 
     // SharedWorker：只绑 gmgn/portal-ws 这一条 port，不改 MessagePort 原型。
-    if (typeof NativeSharedWorker === "function") {
+    const TaxRecvBaseSharedWorker = getBaseSharedWorker();
+    if (typeof TaxRecvBaseSharedWorker === "function") {
       function FlapSharedWorker(scriptURL, options) {
         const sw =
           options !== undefined
-            ? new NativeSharedWorker(scriptURL, options)
-            : new NativeSharedWorker(scriptURL);
+            ? new TaxRecvBaseSharedWorker(scriptURL, options)
+            : new TaxRecvBaseSharedWorker(scriptURL);
         try {
           const u = String(scriptURL || "");
           if (sharedWorkerUrlLooksUseful(u)) {
@@ -8921,8 +8934,8 @@
         return sw;
       }
       try {
-        FlapSharedWorker.prototype = NativeSharedWorker.prototype;
-        Object.setPrototypeOf(FlapSharedWorker, NativeSharedWorker);
+        FlapSharedWorker.prototype = TaxRecvBaseSharedWorker.prototype;
+        Object.setPrototypeOf(FlapSharedWorker, TaxRecvBaseSharedWorker);
       } catch (_p) {
         // ignore
       }
