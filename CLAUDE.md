@@ -21,6 +21,7 @@
 - **Brew**（`chain=bsc` + `launchpad` 精确 `brew`，尾号常是 **`6666`**）→ 只用 GMGN host-fee，**不打 `/modes`**、不查链。无 `s_tal` 只画底池；有 `s_tal` 再画分配
 - **Four 已迁移底池**（`chain=bsc` + 尾号 **`4444`**）→ 只画底池，**不打 `/modes`**，不画 ❓️ / ⏳。点击 four.meme
 - **Flap CAS20**（`chain=bsc` + 地址前缀 **`0xca52` + 16 个 0**、尾号 `8888`/`7777`，BEP-702 原生代币）→ 没有代币税，只用宿主数据，**不打 `/modes`**，不画 ❓️ / ⏳。徽章 `🦋BNB | CAS20`，点击 `flap.sh/bnb/{ca}`
+- **Flap Hook 代币**（`chain=bsc` + 尾号 `8888`/`7777`，flap.sh 标「HOOK」，0.9.38）→ 代币 0 税，手续费在 Pancake Infinity hook 里收。照常打 `/modes`：后端在同一次 Multicall 里读 Helper `getTokenHookInfo`，Helper 税币信息为空时回 `mode=hook`（`hook{kind, buy/sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`）。LP-BURN 模板徽章 `🦋BNB | 🔥LP`（没见过的模板 `HOOK`），参数在悬浮窗，点击 `flap.sh/bnb/{ca}/hookinfo`。Worker 对 ≤0.9.37 插件把 `hook` 降成原来的空 unknown
 
 | 展示 | 含义 | 数据来源 |
 |------|------|----------|
@@ -258,7 +259,7 @@ FlapFeeInfo/
 
 - **平台注册表** `PLATFORMS`：`flap / four / geniusfun`（source=modes）、`pons_v2 / longxyz / brew / four_pool / flap_cas20`（source=host，只用网站原始数据。`brew` 精确匹配 launchpad，不占 6666；`four_pool` 只认尾号 4444，不设 launchpad，避免抢走 ffff 的 four；`flap_cas20` 只认 CAS20 地址前缀，不设 launchpad、排在 flap 前面）。新增平台先改这里（launchpad 匹配、尾号提示、点击链接），再补 `tests/fee-core.test.js` 样本。
 - **平台只在 page-hook 判定一次**：host-fee entry 带 `platform`，content 以它为准（点击跳转、longxyz 集合）；content 不再按尾号/fiber 自猜新平台。`__pons_v2` / `__geniusfun` 仍保留兼容。
-- 已收敛的纯函数：`ratioToBps`（GMGN 比例）、`pctToBps`（Debot 百分比）、`gmgnDisplayedTaxBps`（卡片 Tax 跟合计税率）、`feeEntryIsPureVault`、`compactBasketSymbol`（展示名：实际字符与大小写，最多 6 字）/ `compactStemSymbol` / `symbolKey` / `sameSymbol`（比较两个符号一律用它，不分大小写）、`basketSymbolMatchesDom`、`normalizeCardMarkHandle`、`isGeniusFunSuffix`、`isFourPoolSuffix`、`taxDetailUrl`；篮子 `normalizeBasketAssets` / `dedupeBasketAssets`（剥 `<>`）/ `basketDisplaySymbols` / `basketSymbolsReady` / `basketLikelyTruncated` / `isSingleAssetStockVault` / `mergeBasketWithTaxDomSymbols`；`suffixRulesMatch`（尾号规则，门禁各自做）；`isFlapPlatformRecipient` / `flapPlatformCutBps` / `stripFlapPlatformTal`（GMGN Flap 平台抽成，见 4.2）；`taxInnerReuseStep`（虚拟列表复用残留内图状态机）。**禁止**在 content/page-hook 重新声明（测试会拦）。
+- 已收敛的纯函数：`ratioToBps`（GMGN 比例）、`pctToBps`（Debot 百分比）、`gmgnDisplayedTaxBps`（卡片 Tax 跟合计税率）、`feeEntryIsPureVault`、`compactBasketSymbol`（展示名：实际字符与大小写，最多 6 字）/ `compactStemSymbol` / `symbolKey` / `sameSymbol`（比较两个符号一律用它，不分大小写）、`basketSymbolMatchesDom`、`normalizeCardMarkHandle`、`isGeniusFunSuffix`、`isFourPoolSuffix`、`taxDetailUrl`；Flap Hook `normalizeFlapHook` / `flapHookLabel` / `flapHookInfoUrl`；篮子 `normalizeBasketAssets` / `dedupeBasketAssets`（剥 `<>`）/ `basketDisplaySymbols` / `basketSymbolsReady` / `basketLikelyTruncated` / `isSingleAssetStockVault` / `mergeBasketWithTaxDomSymbols`；`suffixRulesMatch`（尾号规则，门禁各自做）；`isFlapPlatformRecipient` / `flapPlatformCutBps` / `stripFlapPlatformTal`（GMGN Flap 平台抽成，见 4.2）；`taxInnerReuseStep`（虚拟列表复用残留内图状态机）。**禁止**在 content/page-hook 重新声明（测试会拦）。
 - `CORE_VER`：fee-core API 变更必须 +1（插件重载不刷页时 MAIN world 留旧版，同版号会跳过）。
 - 加载顺序：manifest `["fee-core.js","page-hook.js"]` / `["fee-core.js","content.js"]`；bootstrap、content、完整包 background 的 page-hook 兜底注入都先注 fee-core（测试守护）。`fee-core.js` 在 `web_accessible_resources`。
 - content 收 host-fee：`entry.platform` 为准推导 `__pons_v2`（source=host）/ `__geniusfun`；无 platform 的旧路径（Genius stub）才退回旧标记。
@@ -384,6 +385,8 @@ Flap 命名基金（`isVault=false`，收款地址在 v1 `marketingWallet`、v2 
 }
 ```
 
+Hook 代币（0.9.38）：`mode=hook`，分配 bps 全 0，`buy/sell_tax_bps` 是 Hook 手续费，多带 `hook{kind:"lp_burn"|"unknown", buy_fee_bps, sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`（数据来自 Helper `getTokenHookInfo`，`hookSlot` `0x8484a4…1d00` = LP_BURN、`0x2172f9…5300` = CAS20 不改）。后端 Flap 空 unknown 带 `hook_rev`，没有的旧行当 miss 重查一次。Worker 对 `client_ver` < 0.9.38（或不报）的插件把 hook 结果换成空 unknown（`downgradeHookResultsForClient`），否则老插件 `normalizeResult` 回 null、当 missing 一直重试。
+
 FAC（0.9.27）：Flap 金库币结果多带 `risk_level`（`1` = 通过 Flap 安心认证，= taxinfo「通过FAC」）和 `vault_factory`；非金库没有这两个键。三层都不把缺这两个键的旧条目当 miss。插件请求带 `fac_rev`（首次 `null`）/ `fac_need`（≤8），回包多 `fac_rev`、`fac_items[{rev,k:"t"|"f",a,l}]`、`fac_gap`。细节见 CHANGELOG 0.9.27。
 
 FAC 下发（0.9.35）：搭 `/modes` 回包只是兜底（0.9.34 起战壕几乎不发 `/modes`，变更要刷新才到）。插件读完 `flapFeeInfo.fac.v1` 后连 Worker `/fac/ws`，收到 `{t:"fac",…}` 走 `applyFacResponse` → `facRepaint`。**不轮询、不定时心跳**：切回标签页 / `online` 时发一次 `"ping"`，5s 没 `"pong"` 重连；断线 2s/5s/15s/60s/5min + 抖动重连，带本地 rev 补齐；隐藏 5 分钟断开。排查看 `<html data-flap-fac-ws>`（connecting / open / closed / off）和 `data-flap-fac-rev`，服务端看 `GET /admin/fac-hub`。
@@ -484,6 +487,7 @@ Debot 混合战壕按**卡 href** 认链（`/token/bsc/` vs `/token/robinhood/`�
 | GMGN / Debot Flap CAS20 `0xca520000000000000000001775a95899ec007777`（中国神羊，FXION 池） | `🦋FXION \| CAS20`（Debot `🦋FXIon \| CAS20`），战壕、搜索、K 线顶栏都出；不打 `/modes`，不画 ⏳；点击 `flap.sh/bnb/{ca}` |
 | GMGN 搜索 CAS20 `0xca520000000000000000002369a2fb014f367777`（吉祥羊） | `🦋BNB \| CAS20`（搜索 `quote_address` 是 USDT，必须按 `launch_quote_address`） |
 | GMGN 搜索弹层开「Flap Tax」搜 `FFE900`；Debot 搜 `FFE900` | `0xca52000000000000000000adfaa75f6398127777` 在结果里、`🦋BNB \| CAS20`（GMGN 开筛选时 0.9.36 前 0 个 CAS20；Debot 0.9.36 前没在战壕见过的 CAS20 无徽章） |
+| GMGN / Debot Flap Hook 代币 `0xffb1ccd23de0260c8c45dbfc480c0667b0ee7777`（火羊，LP-BURN） | `🦋BNB \| 🔥LP`；悬浮窗 Hook 机制 LP-BURN、协议分成 25%、每 1 小时销毁池内代币 0.08%、手续费每 24 小时复投 LP、Hook 买卖手续费 1% / 1%；点击 `flap.sh/bnb/{ca}/hookinfo`。0.9.38 前是 `🦋BNB \| ❓️未` |
 | GMGN brew `0xb1b798c76a9f7bc6f5002dd72c23cf0d64b76666` | `🪙BNB`。无 `s_tal` 不画分红、不打 `/modes`、不跳转；尾号 6666 且 `launchpad=brew`，不是 Genius |
 | GMGN Flap 外盘 `0x1501ee216eed4470ae89d0ae6310954c1e617777`（s_tal `dividend 0.9 / marketing 0.1` + `marketing_recipients`=Flap Platform `0x8a08…ab0e`） | `🦋FXION \| 💎→FXION`（对齐链上 10000）；悬浮窗 💎 90% + 🦋 Flap 平台 10%；禁止 `👨‍🍳10%`，资金接收屏蔽不得藏 |
 | GMGN Flap 外盘 `0xa45823a5f8013413bfa4082e352aa65b115f7777` / `0x24da547856f292b22b5f36fa05341e85de0e7777`（WSS 数字格式） | `🦋NVDAB \| 💎→NVDAB` / `🦋XAUt0 \| 💎→XAUt0`（实际代币名；0.9.18 及以前剥成 NVDA / XAUT）；悬浮窗同上 |
@@ -751,6 +755,7 @@ python tools/ctl.py watchdog-run
 | 复制 CA 后台跳了 K 线但不切到 GMGN/Debot | 0.8.159 轮询把 forceFocus 关了，确认后也不激活标签 | 升到 **0.8.160+** 完整包；重载插件 |
 | 切到其它标签又跳回同一条 K 线 | 把 clipboardchange / 切页当成再次复制 | 升到 **0.8.160+**；同一段 CA 切页不跳 |
 | 复制即搜不弹 GMGN 搜索 | 0.8.160 只认页内 copy；失败还把内容记 seen，offscreen 不再搜 | 升到 **0.8.161+** 完整包；重载并硬刷 GMGN |
+| GMGN 复制 CA 先转圈、再整页刷新到 K 线 | GMGN 改成 Vite + React Router 8，没有 `window.next.router`，站内跳转失败后退回 `chrome.tabs.update` | 升到 **0.9.38+** 完整包；GMGN 走 React Router `navigator.push`。重载插件并刷新 GMGN |
 | 复制 CA 不跳 K 线（页已在 GMGN） | 0.8.160 去掉页内 SPA，全走 MV3 Service Worker，休眠后 sendMessage 丢 | 升到 **0.8.162+** 完整包；重载并硬刷页 |
 | 别处复制 CA 已切到 GMGN，K 线要等鼠标移入才变 | 标签已激活但文档无焦点，合成 click / 过早 router.push 被挂起 | 升到 **0.8.163+** 完整包；重载并硬刷页 |
 | 浏览器在后台、其它应用复制 CA 不跳 | 页内无焦点读不了剪贴板；offscreen 被冻住；Windows 不允许后台抢前台 | 升到 **0.8.164+** 完整包；重载插件（不必开着 GMGN 标签在前台） |

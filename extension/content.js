@@ -678,7 +678,9 @@
     burn: { fallback: "🔥", title: "Fee mode: burn / deflation", className: "burn" },
     lp: { fallback: "💧", title: "Fee mode: liquidity", className: "lp" },
     hybrid: { fallback: "💎", title: "Fee mode: hybrid allocation", className: "hybrid" },
-    unknown: { fallback: "❓️未", title: "Fee mode: unknown", className: "unknown" }
+    unknown: { fallback: "❓️未", title: "Fee mode: unknown", className: "unknown" },
+    // 0.9.38：Flap Hook 代币（代币 0 税，Pancake Infinity hook 收手续费；LP-BURN 定时销毁池内代币）
+    hook: { fallback: "🔥LP", title: "Fee mode: Flap Hook token", className: "burn" }
   };
   /** API 确认过的 mode；loading 不进此集合（永不被 normalizeResult 当成正式结果） */
   const confirmedModes = new Set(Object.keys(modeMeta));
@@ -2691,7 +2693,18 @@
       thirdPartyTool: "第三方工具",
       facPass: "通过 Flap 安心认证",
       standard: "代币标准",
-      cas20Desc: "CAS20（BEP-702 原生代币）· 无代币税"
+      cas20Desc: "CAS20（BEP-702 原生代币）· 无代币税",
+      hookMech: "Hook 机制",
+      hookLpBurn: "LP-BURN · 无代币税",
+      hookUnknown: "未识别的 Hook · 无代币税",
+      hookFee: "Hook 买卖手续费",
+      hookProtocol: "协议分成",
+      hookBurn: "销毁池内代币",
+      hookCompound: "手续费复投 LP",
+      every: "每",
+      hourUnit: " 小时",
+      minuteUnit: " 分钟",
+      secondUnit: " 秒"
     },
     en: {
       taxAlloc: "Tax allocation",
@@ -2716,7 +2729,18 @@
       thirdPartyTool: "Third-party tool",
       facPass: "Passed Flap Assurance Check",
       standard: "Token standard",
-      cas20Desc: "CAS20 (BEP-702 native token) · no token tax"
+      cas20Desc: "CAS20 (BEP-702 native token) · no token tax",
+      hookMech: "Hook mechanism",
+      hookLpBurn: "LP-BURN · no token tax",
+      hookUnknown: "Unrecognized hook · no token tax",
+      hookFee: "Hook buy / sell fee",
+      hookProtocol: "Protocol share",
+      hookBurn: "Pool token burn",
+      hookCompound: "Fee reinvested to LP",
+      every: "every",
+      hourUnit: "h",
+      minuteUnit: "m",
+      secondUnit: "s"
     }
   };
 
@@ -17223,6 +17247,7 @@
       vault_address:
         typeof result.vault_address === "string" ? result.vault_address.toLowerCase() : "",
       basket_assets: normalizeBasketAssets(result.basket_assets),
+      hook: result.mode === "hook" ? Core.normalizeFlapHook(result.hook) : null,
       source_host: typeof result.source_host === "string" ? result.source_host : "",
       __poolOnly: result.__poolOnly === true,
       __needsChain: result.__needsChain === true,
@@ -22801,6 +22826,10 @@
     if (entry && entry.platform === "flap_cas20" && hostFeeAllocationBps(entry) <= 0) {
       return CAS20_LABEL;
     }
+    // Flap Hook 代币没有代币税：分配段写机制（🦋BNB | 🔥LP），参数在悬浮窗。
+    if (entry && entry.mode === "hook") {
+      return entry.hook ? Core.flapHookLabel(entry.hook) : entry.label || "HOOK";
+    }
     if (
       entry &&
       (entry.platform === "four_pool" ||
@@ -23228,6 +23257,7 @@
       poolPrefix: poolPrefixForToken(token || ""),
       buyTax: bpsToPercentLabel(entry.buy_tax_bps),
       sellTax: bpsToPercentLabel(entry.sell_tax_bps),
+      hook: entry.mode === "hook" ? entry.hook || Core.normalizeFlapHook({}) : null,
       segments: collectTipSegments(entry, token),
       // 悬浮时按最新的 Flap 平台份额重算分配行（徽章文案不变就不会重画）。
       entry,
@@ -23568,6 +23598,31 @@
     feeTooltipEl.style.top = "0px";
   }
 
+  function hookIntervalLabel(seconds) {
+    const s = Number(seconds) || 0;
+    if (s > 0 && s % 3600 === 0) return `${s / 3600}${tipT("hourUnit")}`;
+    if (s > 0 && s % 60 === 0) return `${s / 60}${tipT("minuteUnit")}`;
+    return `${s}${tipT("secondUnit")}`;
+  }
+
+  /** Flap Hook 代币悬浮窗：机制 + 协议分成 + LP-BURN 节奏（实时轮次 / 销毁量在 flap.sh hookinfo 页）。 */
+  function appendHookTipRows(root, hook) {
+    const lpBurn = hook.kind === "lp_burn";
+    appendTipKv(root, tipT("hookMech"), tipT(lpBurn ? "hookLpBurn" : "hookUnknown"));
+    appendTipKv(root, tipT("hookProtocol"), bpsToPercentLabel(hook.protocol_share_bps));
+    if (!lpBurn) return;
+    appendTipKv(
+      root,
+      tipT("hookBurn"),
+      `${tipT("every")} ${hookIntervalLabel(hook.burn_interval)} ${bpsToPercentLabel(hook.burn_bps)}`
+    );
+    appendTipKv(
+      root,
+      tipT("hookCompound"),
+      `${tipT("every")} ${hookIntervalLabel(hook.compound_interval)}`
+    );
+  }
+
   function appendTipKv(parent, keyText, valueText) {
     const row = document.createElement("div");
     row.className = "gmgn-fee-mode-tooltip__row";
@@ -23600,6 +23655,7 @@
       );
     }
     if (model.cas20) appendTipKv(root, tipT("standard"), tipT("cas20Desc"));
+    if (model.hook) appendHookTipRows(root, model.hook);
 
     const segs = Array.isArray(model.segments) ? model.segments : [];
     if (segs.length) {
@@ -23615,7 +23671,12 @@
       root.appendChild(sec);
     }
 
-    appendTipKv(root, tipT("buySell"), `${model.buyTax} / ${model.sellTax}`);
+    // Hook 代币没有代币税：这一行是 Hook 买卖手续费（buy/sell_tax_bps 存的就是它）。
+    appendTipKv(
+      root,
+      tipT(model.hook ? "hookFee" : "buySell"),
+      `${model.buyTax} / ${model.sellTax}`
+    );
     if (model.fac) appendTipKv(root, "🛡️ FAC", tipT("facPass"));
 
     if (model.basket && model.basket.length) {
@@ -23868,6 +23929,9 @@
     }
     // CAS20 不是税收代币，taxinfo 页只有「不是税收代币」，跳代币页。
     if (isFlapCas20Addr(ca)) return Core.taxDetailUrl("flap_cas20", ca, uiLang);
+    // Hook 代币的 taxinfo 页只有「不是税收代币」，跳 hookinfo（机制 + 实时销毁轮次）。
+    const hookEntry = cachedPlat || (isPersistentCacheHit(ca) ? persistentCache.get(ca) : null);
+    if (hookEntry && hookEntry.mode === "hook") return Core.flapHookInfoUrl(ca, uiLang);
     let platform = "";
     if (longxyzAddrSet.has(ca)) platform = "longxyz";
     else if (isGeniusFunToken(ca)) platform = "geniusfun";
@@ -25168,6 +25232,8 @@
     ) {
       return false;
     }
+    // Hook 条目没带机制参数（悬浮窗 / 点击要用）：当 miss 重打 /modes。
+    if (value.mode === "hook" && !Core.normalizeFlapHook(value.hook)) return false;
     return true;
   }
 
@@ -25260,6 +25326,7 @@
                 creator_recv:
                   typeof value.creator_recv === "string" ? value.creator_recv.toLowerCase() : "",
                 creator_recv_kind: geniusCreatorRecvKind(value),
+                hook: value.mode === "hook" ? Core.normalizeFlapHook(value.hook) : null,
                 fetched_at: Math.floor(value.fetchedAt / 1000),
                 // 0.9.21 及以前没有 checkedAt：按 fetchedAt 算，升级后看到的旧缓存会各问一次 /modes。
                 checkedAt: Number(value.checkedAt) > 0 ? Number(value.checkedAt) : value.fetchedAt
@@ -25403,6 +25470,7 @@
         platform_bps: entry.platform_bps || 0,
         creator_recv: entry.creator_recv || "",
         creator_recv_kind: entry.creator_recv_kind || "",
+        ...(entry.mode === "hook" && entry.hook ? { hook: entry.hook } : {}),
         __geniusfun: entry.__geniusfun === true,
         fetchedAt,
         // 上次 /modes 确认的时间（软过期看它，不看 fetched_at：Worker 回的旧副本 fetched_at 可能很早）
@@ -25477,6 +25545,7 @@
           platform_bps: entry.platform_bps || 0,
           creator_recv: entry.creator_recv || "",
           creator_recv_kind: entry.creator_recv_kind || "",
+          ...(entry.mode === "hook" && entry.hook ? { hook: entry.hook } : {}),
           fetchedAt,
           checkedAt: Number(entry.checkedAt) || fetchedAt
         };

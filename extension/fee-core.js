@@ -5,7 +5,7 @@
  */
 (function (root) {
   // API 变更必须 +1：插件重载不刷页时 MAIN world 里还留着旧版，同版号会跳过加载。
-  const CORE_VER = 16;
+  const CORE_VER = 17;
   if (root.__flapFeeCore && root.__flapFeeCore.ver === CORE_VER) return;
 
   const TARGET_TOKEN_RE = /^0x[a-fA-F0-9]{36}(8888|7777|ffff)$/i;
@@ -365,6 +365,38 @@
 
   function isFlapCas20Addr(addr) {
     return FLAP_CAS20_RE.test(String(addr || ""));
+  }
+
+  // Flap Hook 代币（0.9.38，/modes mode=hook）：代币本身 0 税，手续费在 Pancake Infinity hook 里收。
+  // 后端读 Helper.getTokenHookInfo；kind 来自 hookSlot（lp_burn = LP-BURN 模板，其它 = unknown）。
+  const FLAP_HOOK_NUM_KEYS = [
+    "buy_fee_bps",
+    "sell_fee_bps",
+    "protocol_share_bps",
+    "burn_bps",
+    "burn_interval",
+    "compound_interval"
+  ];
+
+  function normalizeFlapHook(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const out = { kind: raw.kind === "lp_burn" ? "lp_burn" : "unknown" };
+    for (const k of FLAP_HOOK_NUM_KEYS) {
+      const n = Number(raw[k]);
+      out[k] = Number.isFinite(n) && n >= 0 ? n : 0;
+    }
+    return out;
+  }
+
+  /** 徽章分配段：LP-BURN → 🔥LP；没见过的 Hook 模板 → HOOK。 */
+  function flapHookLabel(hook) {
+    return hook && hook.kind === "lp_burn" ? "🔥LP" : "HOOK";
+  }
+
+  function flapHookInfoUrl(ca, lang) {
+    const addr = String(ca || "").toLowerCase();
+    if (!/^0x[a-f0-9]{40}$/.test(addr)) return "";
+    return `https://flap.sh/bnb/${addr}/hookinfo?lang=${lang === "en" ? "en" : "zh"}`;
   }
 
   /**
@@ -1322,6 +1354,9 @@
     isGeniusFunSuffix,
     isFourPoolSuffix,
     isFlapCas20Addr,
+    normalizeFlapHook,
+    flapHookLabel,
+    flapHookInfoUrl,
     gmgnDisplayedTaxBps,
     debotDisplayedTaxBps,
     dedupeBasketAssets,

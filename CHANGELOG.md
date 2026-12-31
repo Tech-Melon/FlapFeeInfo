@@ -2,6 +2,19 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.38**：支持 Flap Hook 代币（LP-BURN，徽章 `🦋BNB | 🔥LP`）；完整包的 GMGN 剪切板跳转 K 线恢复站内跳转。
+  - **Hook 代币现象**（js-mcp 2026-12-31，火羊 `0xffb1…7777`）：Flap 新出 `newHookToken`，代币本身 0 税，手续费在 Pancake Infinity hook（`0x0000cfc8…f00000`）里收，买卖各 1%。Helper `getTaxTokenInfoV2` 回空，于是 `/modes` 是空 unknown，徽章 `🦋BNB | ❓️未`；GMGN `tax_allocation` 为空、只有合计税 1%
+  - **数据**：同一个 Helper（`0x5384…8346`）的 `getTokenHookInfo(token)` → `(source, hookSlot, hook, operator, impl, buyFeeBps, sellFeeBps, protocolShareBps, hookData, extraData)`。普通税币全 0。`hookSlot` 决定机制（flap.sh 前端同一张表）：`0x8484a4…1d00` = LP_BURN（`hookData` = 每轮销毁 bps / 销毁间隔 / 复投间隔 / 最低保留），`0x2172f9…5300` = CAS20。`extraData` 是实时池子状态（已销毁轮次等），不进缓存
+  - **后端**：Flap 尾号币在同一次 Multicall3 末尾多一个 `getTokenHookInfo`（不加 RPC 往返）；Helper 税币信息为空、Hook 是 LP_BURN / 未知模板时回 `mode=hook`、`label=🔥LP`（未知模板 `HOOK`），带 `hook{kind, buy_fee_bps, sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`，买卖税写 Hook 手续费；CAS20 不变。加识别之前缓存的 Flap 空 unknown 不带 `hook_rev` → 当 miss 重查一次
+  - **Worker**：`CONFIRMED_MODES` 加 `hook`，公开字段带 `hook`。≤0.9.37 插件（`client_ver` < 0.9.38 或不报）不认 `mode=hook`（`normalizeResult` 回 null → 当 missing 退避重试），回包里给它们换成原来的空 unknown；KV 里存的仍是 hook
+  - **插件**：`modeMeta.hook`（burn 配色）；分配段 `Core.flapHookLabel`；悬浮窗「Hook 机制 / 协议分成 / 销毁池内代币 / 手续费复投 LP / Hook 买卖手续费」；点击跳 `flap.sh/bnb/{ca}/hookinfo`（`Core.flapHookInfoUrl`）；`hook` 进本地缓存，缺它的 hook 条目当 miss。`CORE_VER` 17
+  - js-mcp 验收：GMGN K 线顶栏 `🦋BNB | 🔥LP`，悬浮窗参数与 flap.sh hookinfo 一致，点击打开 hookinfo；战壕普通税币徽章不变。后端上线后几秒内就有 6 枚 Hook 币被识别成 `🔥LP`
+- **0.9.38 完整包**：GMGN 剪切板跳转 K 线恢复站内跳转，不再整页刷新。
+  - **现象**：复制 CA 后 GMGN 先转圈约 1.5s，再整页重载到 K 线（群友反馈「像刷新了一下再跳」），以前是直接跳
+  - **原因**（js-mcp 2026-12-30）：GMGN 从 Next.js 改成 Vite + React Router 8（`/static/web_v1/js/index.*.js`、`#root`、`window.__reactRouterVersion="8"`），`window.next` / `__NEXT_DATA__` 都没了。`clip-spa.js` 的 GMGN 分支只认 `window.next.router.push`，拿不到就失败；页面上刚好有同 href 链接才能点过去。`spaNavigateAndConfirm` 等满 720ms 回失败，后台再试一次，最后 `hardNavTabToKline` 用 `chrome.tabs.update({url})` 整页加载
+  - **改法**：GMGN 没有 `window.next.router` 时跟 Debot 一样走 `findReactRouterNavigator()`（从站内链接的 fiber 往上找 `navigator.push`，GMGN 约 110–133 层）。旧 Next 路径保留
+  - js-mcp 实测（同一台机器，标题出现市值即算 K 线就绪）：修复前 = 约 1.5s 失败重试 + 整页加载 2.9–3.0s ≈ 4.5s；修复后 0.54–0.76s（`clip-spa-nav-result` ok 73–96ms），页面不重载
+  - 这一项只改完整包（`private/clip-jump/clip-spa.js`）
 - **0.9.37**：与其它扩展（如盯盘伴侣）共存 —— 不再覆盖它们对 `SharedWorker` 的包装。
   - **原因**：page-hook 顶层把 `window.SharedWorker` 存成 `NativeSharedWorker`，装钩子（`installHostFeePortTap` / 资金接收钩子）时直接 `new NativeSharedWorker`。其它扩展在 page-hook 顶层之后、装钩子之前包装了 `SharedWorker`，就会被本插件的包装整个替换掉，对方的钩子收不到 GMGN / Debot 的 SharedWorker
   - **改法**：`getBaseSharedWorker()` 在首次装钩子时取当前的 `window.SharedWorker` 当基底并缓存，链式调用对方的包装；当前构造器是本插件自己的包装（带 `__flapFeeHostFeeSw` / `__flapFeeTaxRecv`）时仍用 `NativeSharedWorker`。本插件的两个包装共用同一个基底，不互相嵌套（与以前一样）
