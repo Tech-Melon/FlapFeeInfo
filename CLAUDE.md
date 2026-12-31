@@ -21,7 +21,7 @@
 - **Brew**（`chain=bsc` + `launchpad` 精确 `brew`，尾号常是 **`6666`**）→ 只用 GMGN host-fee，**不打 `/modes`**、不查链。无 `s_tal` 只画底池；有 `s_tal` 再画分配
 - **Four 已迁移底池**（`chain=bsc` + 尾号 **`4444`**）→ 只画底池，**不打 `/modes`**，不画 ❓️ / ⏳。点击 four.meme
 - **Flap CAS20**（`chain=bsc` + 地址前缀 **`0xca52` + 16 个 0**、尾号 `8888`/`7777`，BEP-702 原生代币）→ 没有代币税，只用宿主数据，**不打 `/modes`**，不画 ❓️ / ⏳。徽章 `🦋BNB | CAS20`，点击 `flap.sh/bnb/{ca}`
-- **Flap Hook 代币**（`chain=bsc` + 尾号 `8888`/`7777`，flap.sh 标「HOOK」，0.9.38）→ 代币 0 税，手续费在 Pancake Infinity hook 里收。照常打 `/modes`：后端在同一次 Multicall 里读 Helper `getTokenHookInfo`，Helper 税币信息为空时回 `mode=hook`（`hook{kind, buy/sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`）。LP-BURN 模板徽章 `🦋BNB | 🔥LP`（没见过的模板 `HOOK`），参数在悬浮窗，点击 `flap.sh/bnb/{ca}/hookinfo`。Worker 对 ≤0.9.38 插件把 `hook` 降成原来的空 unknown（0.9.38 会把全 0 分配当未完成、⏳ 与 🔥LP 来回切，0.9.39 修）。插件里任何「分配为 0 = 还要等 /modes」的判断都要先放行 `mode=hook`
+- **Flap Hook 代币**（`chain=bsc` + 尾号 `8888`/`7777`，flap.sh 标「HOOK」，0.9.38）→ 代币 0 税，手续费在 Pancake Infinity hook 里收。照常打 `/modes`：后端在同一次 Multicall 里读 Helper `getTokenHookInfo`，Helper 税币信息为空时回 `mode=hook`（`hook{kind, buy/sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`）。LP-BURN 模板徽章 `🦋BNB | 🔥LP`（没见过的模板 `HOOK`），参数在悬浮窗，点击 `flap.sh/bnb/{ca}/hookinfo`。Worker 对 ≤0.9.38 插件把 `hook` 降成原来的空 unknown（0.9.38 会把全 0 分配当未完成、⏳ 与 🔥LP 来回切，0.9.39 修）。插件里任何「分配为 0 = 还要等 /modes」的判断都要先放行 `mode=hook`。0.9.40 起先用 GMGN 源数据：战壕行 `bonus_category` / K 线 `features` 含 `flap_lp_burn`、又没有分配 → 宿主条目直接是 `mode=hook`，不打 `/modes`；机制参数悬浮时才补问一次。内盘时链上 hook 还没挂（费率 / 分成 0，`hook.live=false`），悬浮窗写「毕业后开始收取」
 
 | 展示 | 含义 | 数据来源 |
 |------|------|----------|

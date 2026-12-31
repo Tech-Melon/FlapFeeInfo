@@ -5,7 +5,7 @@
  */
 (function (root) {
   // API 变更必须 +1：插件重载不刷页时 MAIN world 里还留着旧版，同版号会跳过加载。
-  const CORE_VER = 17;
+  const CORE_VER = 18;
   if (root.__flapFeeCore && root.__flapFeeCore.ver === CORE_VER) return;
 
   const TARGET_TOKEN_RE = /^0x[a-fA-F0-9]{36}(8888|7777|ffff)$/i;
@@ -385,7 +385,27 @@
       const n = Number(raw[k]);
       out[k] = Number.isFinite(n) && n >= 0 ? n : 0;
     }
+    // 宿主（GMGN）只说「是 LP-BURN」，没有费率 / 销毁节奏：params=false，悬浮窗不编数字。
+    out.params = FLAP_HOOK_NUM_KEYS.some((k) => raw[k] != null && raw[k] !== "");
+    // 内盘（还没毕业）链上 hook 地址为空，买卖费 / 协议分成都是 0：Hook 还没开始收费。
+    out.live =
+      out.params && raw.live !== false && out.buy_fee_bps + out.sell_fee_bps + out.protocol_share_bps > 0;
     return out;
+  }
+
+  /**
+   * GMGN 宿主数据里的 Flap Hook 机制（js-mcp 2026-12-31）：战壕推送行 `bonus_category: ["flap_lp_burn"]`，
+   * K 线 token_full_info `features: [{key: "flap_lp_burn"}]`。抽样 112 行 21 枚带标记，链上全是 LP_BURN。
+   */
+  function gmgnFlapHookKind(item) {
+    if (!item || typeof item !== "object") return "";
+    const bc = item.bonus_category;
+    if (Array.isArray(bc) ? bc.includes("flap_lp_burn") : bc === "flap_lp_burn") return "lp_burn";
+    const feats = item.features;
+    if (Array.isArray(feats) && feats.some((f) => f && (f === "flap_lp_burn" || f.key === "flap_lp_burn"))) {
+      return "lp_burn";
+    }
+    return "";
   }
 
   /** 徽章分配段：LP-BURN → 🔥LP；没见过的 Hook 模板 → HOOK。 */
@@ -1355,6 +1375,7 @@
     isFourPoolSuffix,
     isFlapCas20Addr,
     normalizeFlapHook,
+    gmgnFlapHookKind,
     flapHookLabel,
     flapHookInfoUrl,
     gmgnDisplayedTaxBps,

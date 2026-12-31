@@ -2,6 +2,12 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.40**：Flap Hook 代币改用 GMGN 源数据直接画 `🔥LP`，不再每枚新币先 ⏳ 再打一次 `/modes`。
+  - **调研**（js-mcp 2026-12-31）：GMGN 战壕推送行带 `bonus_category: ["flap_lp_burn"]`，K 线 `token_full_info` 带 `features: [{key:"flap_lp_burn"}]`。抽样 112 行 Flap 尾号币：21 枚带这个标记且都没有 `tax_allocation`，链上 `getTokenHookInfo` 21 枚全是 LP_BURN；87 枚普通税币都不带。0.9.39 每枚新出的 Hook 币先 ⏳ 0.6–1.2s、再打一次 `/modes`
+  - **改法**：`Core.gmgnFlapHookKind`（fee-core）认这两个字段。page-hook `gmgnHostFeeFromItem` 对带标记、没有分配的 Flap 尾号币直接出宿主条目 `flap_hook_kind=lp_burn`；content 把它当 `mode=hook` 定案（`hostFeeCanSkipModes` / `isHostFeeEntryPending` 先放行 hook），不画 ⏳、不打 `/modes`。机制参数（费率、销毁节奏）GMGN 没有，悬浮看详情时才补问一次链上（`hookParamsAsked`，每币每标签页一次）。链上 Hook 结果不让宿主条目盖掉；宿主 Hook 条目不让链上空 unknown 盖掉
+  - **内盘 Hook 币**：链上 hook 还没挂上（买卖费 / 协议分成都是 0）。`normalizeFlapHook` 加 `params` / `live`，悬浮窗写「Hook 买卖手续费：毕业后开始收取」，买卖税显示 GMGN 卡片合计（曲线手续费）
+  - `CORE_VER` 18，`HOOK_VER` / `PAGE_HOOK_VER` 296。Worker / 后端不改
+  - js-mcp 验收：GMGN 战壕 56 秒 28 张 BSC 税币卡，Hook 币徽章在卡片出现的同一帧（0–25ms）就是 `🦋BNB | 🔥LP`，0 次 ⏳、0 次回退；期间 `/modes` 5 次，没有一次是 Hook 币。悬浮第一次显示机制 + 买卖税，补问一次后显示销毁节奏（例 `0xcd3f…97b97777` 每 1 小时 0.25%）
 - **0.9.39**：修复 0.9.38 Hook 代币徽章 `🔥LP` 画出来后又变回 ⏳待加载、反复重打 `/modes`。
   - **现象**（群友截图 + js-mcp 2026-12-31）：战壕里 Hook 币徽章在 `🦋BNB | 🔥LP` 和 `⏳待加载` 之间来回切；`/modes` 对同一枚币（火羊 `…b0ee7777`）每 0.53s 一次，回包都是 `cf-memory` 的 `🔥LP`
   - **原因**：`hostFeeCanSkipModes` 对链上条目写的是「分配 bps 为 0 = 还要等 /modes」。Hook 代币的分配本来就全是 0，于是链上结果一落进 modeCache 就被当成未完成：`isEntryReadyForDisplay` 为假 → 扫卡画 ⏳ → `tokenNeedsModesFetch` 为真 → 再打 `/modes` → 回 hook → 再判未完成，死循环

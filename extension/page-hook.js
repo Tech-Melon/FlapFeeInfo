@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 295;
+  const HOOK_VER = 296;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -2676,6 +2676,7 @@
       entry.tax_symbol || "",
       entry.platform || "",
       entry.__poolOnly ? 1 : 0,
+      entry.flap_hook_kind || "",
       entry.flap_platform_bps || 0,
       entry.flap_cut_known ? 1 : 0,
       (entry.third_party_tool_addrs || []).join("+"),
@@ -2953,6 +2954,15 @@
     // Flap CAS20：没有代币税，只画底池 + CAS20，不打 /modes。
     if (addr && isFlapCas20Addr(addr) && !gmgnItemIsRobinhood(item)) {
       return gmgnPoolOnlyFromItem(item, addr, "flap_cas20");
+    }
+    // Flap Hook 代币（0.9.40）：GMGN 标了 flap_lp_burn、又没有代币税分配 → 直接画 🔥LP，不打 /modes。
+    // 机制参数（费率 / 销毁节奏）只在链上，悬浮时再按需问一次。
+    const hookKind = addr && TARGET_TOKEN_RE.test(addr) ? Core.gmgnFlapHookKind(item) : "";
+    if (hookKind && !gmgnItemIsRobinhood(item) && !Core.gmgnHasTal(item)) {
+      const entry = gmgnPoolOnlyFromItem(item, addr, "flap");
+      entry.__poolOnly = false;
+      entry.flap_hook_kind = hookKind;
+      return entry;
     }
     if (knownBrew) {
       rememberBrewAddr(addr);

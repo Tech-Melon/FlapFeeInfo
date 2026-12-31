@@ -1802,6 +1802,9 @@
     ) {
       return true;
     }
+    // Flap Hook 代币：链上结果或 GMGN flap_lp_burn 宿主条目都是定案，分配本来就全是 0。
+    // 不能落到下面「没分配 = 还要等」：0.9.38 画完 🔥LP 又 ⏳、单币每 0.53s 一次 /modes。
+    if (entry.mode === "hook") return true;
     // pons_v2 无 /modes：有分配就画。BSC 仍要求 hostFeePaintComplete。
     if (entry.__pons_v2 === true) {
       return hostFeeAllocationBps(entry) > 0;
@@ -1824,9 +1827,6 @@
       return hostZeroQuoteReady(entry);
     }
     if (entry.__needsChain === true) return false;
-    // Flap Hook 代币（0.9.38）：链上已定案，分配本来就全是 0。不能按下面的「没分配 = 还要等」处理，
-    // 否则画完 🔥LP 又回到 ⏳、每 0.5s 重打 /modes。
-    if (entry.mode === "hook") return true;
     if (hostFeeAllocationBps(entry) <= 0) return false;
     // /modes 还没落盘且报价地址不是原生、也没有展示名（另一枚 7777 当底池）→ 继续打。
     if (!hostFeeQuoteReady(entry) && !quoteTokenLooksNative(entry.quote_token || entry.quote_address || "")) {
@@ -2027,6 +2027,9 @@
     if (!quoteSymbolLooksNative(entry.quote_symbol)) return false;
     return hostFeePaintComplete(Object.assign({}, entry, { quote_token: WBNB_ADDRESS }));
   }
+
+  /** GMGN 宿主 Hook 条目悬浮时补问过链上参数的币（本标签页）。 */
+  const hookParamsAsked = new Set();
 
   /** 方案 C 的后台核对：本标签页已问过的币（token → 首次问的时间），pending / missing 时补问用。 */
   const HOST_VERIFY_MC_MIN_USD = 8000;
@@ -2701,6 +2704,7 @@
       hookLpBurn: "LP-BURN · 无代币税",
       hookUnknown: "未识别的 Hook · 无代币税",
       hookFee: "Hook 买卖手续费",
+      hookAfterGrad: "毕业后开始收取",
       hookProtocol: "协议分成",
       hookBurn: "销毁池内代币",
       hookCompound: "手续费复投 LP",
@@ -2737,6 +2741,7 @@
       hookLpBurn: "LP-BURN · no token tax",
       hookUnknown: "Unrecognized hook · no token tax",
       hookFee: "Hook buy / sell fee",
+      hookAfterGrad: "Starts after graduation",
       hookProtocol: "Protocol share",
       hookBurn: "Pool token burn",
       hookCompound: "Fee reinvested to LP",
@@ -10694,7 +10699,7 @@
   }
 
   // 必须等于 page-hook.js HOOK_VER（打包脚本会校验），否则每页都会重复注入 page-hook。
-  const PAGE_HOOK_VER = "295";
+  const PAGE_HOOK_VER = "296";
   const PAGE_HOOK_INJECT_LOCK_ATTR = "data-flap-page-hook-inject-at";
   let pageHookBgInjectSent = false;
 
@@ -16573,7 +16578,7 @@
       if (
         prev &&
         prev.source_host &&
-        hostFeeAllocationBps(prev) > 0 &&
+        (hostFeeAllocationBps(prev) > 0 || prev.mode === "hook") &&
         emptyUnknownIncoming
       ) {
         // GMGN 已有 🔥/💎，空 unknown（旧负缓存）不得盖掉。
@@ -17175,6 +17180,8 @@
       }
       return true;
     }
+    // GMGN 标了 flap_lp_burn 的 Hook 代币：宿主条目本身就是定案（🔥LP），没有分配不算待定。
+    if (entry.mode === "hook") return false;
     if (entry.source_host) return hostFeeAllocationBps(entry) <= 0;
     return false;
   }
@@ -21242,6 +21249,15 @@
 
   function hostFeeEntryShouldApply(prev, entry) {
     if (!prev) return true;
+    // 链上 Hook 结果（带费率 / 销毁节奏）不让宿主的「没分配」条目盖掉；宿主 Hook 条目之间按普通规则更新。
+    if (
+      !prev.source_host &&
+      prev.mode === "hook" &&
+      entry.source_host &&
+      hostFeeAllocationBps(entry) <= 0
+    ) {
+      return false;
+    }
     // 没有 s_tal 的后续 brew 包只补报价和税率，不能盖掉已经画出的分配。
     if (
       entry.platform === "brew" &&
@@ -21502,7 +21518,11 @@
       ) {
         hostFeeTaxRecvDirty = true;
       }
-      const derived = deriveHostFeeMode(raw);
+      const hostHookKind =
+        raw.flap_hook_kind === "lp_burn" && hostFeeAllocationBps(raw) <= 0 ? "lp_burn" : "";
+      const derived = hostHookKind
+        ? { mode: "hook", top_segment: "hook" }
+        : deriveHostFeeMode(raw);
       const tax_symbol = String(raw.tax_symbol || "").trim();
       const top_payout_symbol =
         derived.top_segment === "burn"
@@ -21532,6 +21552,8 @@
         quote_token: String(raw.quote_token || raw.quote_address || "").toLowerCase(),
         vault_address: String(raw.vault_address || "").toLowerCase(),
         basket_assets: normalizeBasketAssets(raw.basket_assets),
+        // GMGN 只给机制，没有费率 / 销毁节奏（params=false）；悬浮时再按需问一次链上。
+        hook: hostHookKind ? { kind: hostHookKind } : null,
         __poolOnly:
           raw.__poolOnly === true || platformId === "four_pool" || platformId === "flap_cas20",
         fetched_at: Date.now()
@@ -23262,7 +23284,8 @@
       sellTax: bpsToPercentLabel(entry.sell_tax_bps),
       // 缺机制参数时（旧缓存）只显示 Hook 买卖手续费，不编参数。
       hook: entry.mode === "hook" ? entry.hook || null : null,
-      hookMode: entry.mode === "hook",
+      // 宿主条目的买卖税是 GMGN 卡片合计（内盘是曲线手续费），只有链上参数才写成 Hook 手续费。
+      hookMode: entry.mode === "hook" && Boolean(entry.hook && entry.hook.live === true),
       segments: collectTipSegments(entry, token),
       // 悬浮时按最新的 Flap 平台份额重算分配行（徽章文案不变就不会重画）。
       entry,
@@ -23614,7 +23637,10 @@
   function appendHookTipRows(root, hook) {
     const lpBurn = hook.kind === "lp_burn";
     appendTipKv(root, tipT("hookMech"), tipT(lpBurn ? "hookLpBurn" : "hookUnknown"));
-    appendTipKv(root, tipT("hookProtocol"), bpsToPercentLabel(hook.protocol_share_bps));
+    // 只有 GMGN 宿主标记、还没问过链上：不编参数（悬浮时已按需补问一次）。
+    if (hook.params === false) return;
+    if (hook.live === false) appendTipKv(root, tipT("hookFee"), tipT("hookAfterGrad"));
+    else appendTipKv(root, tipT("hookProtocol"), bpsToPercentLabel(hook.protocol_share_bps));
     if (!lpBurn) return;
     appendTipKv(
       root,
@@ -23744,6 +23770,14 @@
     }
     feeTooltipAnchor = anchor;
     const model = data.tipModel;
+    // GMGN 标的 Hook 币没有机制参数：用户悬浮看详情时才问一次链上（每币每标签页一次）。
+    if (model.entry && model.token && model.entry.mode === "hook" && model.entry.source_host) {
+      if (!hookParamsAsked.has(model.token)) {
+        hookParamsAsked.add(model.token);
+        if (hookParamsAsked.size > 2000) hookParamsAsked.delete(hookParamsAsked.values().next().value);
+        wantRevalidate(model.token, false);
+      }
+    }
     if (model.entry && model.token) {
       model.segments = collectTipSegments(model.entry, model.token);
       if (!flapPlatformCutByToken.has(model.token)) probeFlapPlatformCut(model.token, anchor);
