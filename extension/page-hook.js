@@ -10,7 +10,7 @@
  *   brew（GMGN 宿主，不打 /modes）、Four 已迁移 4444（只画底池）
  */
 (() => {
-  const HOOK_VER = 296;
+  const HOOK_VER = 297;
   // 0.9.11：GMGN 新构建没有 data-sentry-*，卡片认 data-testid="trench-token-card"。
   const GMGN_TOKEN_ITEM_SEL =
     '[data-sentry-source-file="TokenItem.tsx"], [data-testid="trench-token-card"]';
@@ -5713,6 +5713,12 @@
    * 只用宿主数据的币（CAS20 / 4444 / brew）顶栏因此一直没有徽章。别的币仍走 /modes，不动。
    */
   function collectHostOnlyFromGmgnFullInfo(data) {
+    // K 线「✦创建」：GMGN K 线页不再拉 mutil_window_token_info，创建时间只剩这里的 create_timestamp。
+    try {
+      noteGmgnChartCreatedAt(data);
+    } catch (_birth) {
+      // ignore
+    }
     const ca = String(data.address || "").toLowerCase();
     const launchpad = String(data.launchpad || "");
     const launchpadPlatform = String(data.launchpad_platform || "");
@@ -5763,8 +5769,17 @@
     const meta = token && token.meta && typeof token.meta === "object" ? token.meta : null;
     if (!meta) return;
     const ca = String(meta.address || "").toLowerCase();
-    if (!isHostOnlyDetailToken(ca, [String(meta.launchpad || "")])) return;
     const pair = data.pair && typeof data.pair === "object" ? data.pair : {};
+    // K 线「✦创建」：Debot 的创建时间只在 K 线详情里（meta.creation_timestamp / pair.createTimestamp）。
+    try {
+      noteGmgnChartCreatedAt({
+        address: meta.address,
+        creation_timestamp: meta.creation_timestamp || pair.createTimestamp
+      });
+    } catch (_birth) {
+      // ignore
+    }
+    if (!isHostOnlyDetailToken(ca, [String(meta.launchpad || "")])) return;
     const extra = meta.launchpad_extra && typeof meta.launchpad_extra === "object" ? meta.launchpad_extra : {};
     const launchpadExtra = { ...extra };
     if (!launchpadExtra.base_token_symbol && pair.base_token_symbol) {
@@ -9903,18 +9918,24 @@
     const addr = gmgnNormalizeTokenId(
       row.address || row.token_address || row.tokenAddress || row.ca || ""
     );
-    const pool = row.pool && typeof row.pool === "object" ? row.pool : null;
+    // mutil_window_token_info 用 pool / creation_timestamp；token_full_info（GMGN K 线 2026-12 起）用
+    // main_pool / create_timestamp。
+    const rawPool = row.pool || row.main_pool;
+    const pool = rawPool && typeof rawPool === "object" ? rawPool : null;
     const times = [
       gmgnChartTimeSec(row.creation_timestamp),
       gmgnChartTimeSec(row.created_timestamp),
+      gmgnChartTimeSec(row.create_timestamp),
       gmgnChartTimeSec(row.open_timestamp),
       gmgnChartTimeSec(row.migrated_timestamp),
       pool ? gmgnChartTimeSec(pool.open_timestamp) : 0,
-      pool ? gmgnChartTimeSec(pool.creation_timestamp) : 0
+      pool ? gmgnChartTimeSec(pool.creation_timestamp) : 0,
+      pool ? gmgnChartTimeSec(pool.create_timestamp) : 0
     ].filter((item) => item > 0);
     const birthMarks = [
       gmgnChartTimeSec(row.creation_timestamp),
-      gmgnChartTimeSec(row.created_timestamp)
+      gmgnChartTimeSec(row.created_timestamp),
+      gmgnChartTimeSec(row.create_timestamp)
     ].filter((item) => item > 0);
     // 跳转起点用创建时间，周期也按创建到现在的根数选。落点再取那之后的第一根 K 线，不跳到几天后的迁移大涨。
     const ageTs = times.length ? Math.max.apply(null, times) : 0;
@@ -9952,8 +9973,19 @@
     return gmgnChartJumpStart.get(id) || gmgnChartCreatedAt.get(id) || 0;
   }
 
+  function chartJumpHostKind() {
+    const host = String(location.hostname || "").toLowerCase();
+    if (/(^|\.)gmgn\.ai$/.test(host)) return "gmgn";
+    if (host.endsWith("debot.ai") || host.endsWith("gungnir.bot")) return "debot";
+    return "";
+  }
+
   function gmgnTokenIdFromLocation() {
-    const match = location.pathname.match(/\/token\/([^/?#]+)/);
+    // GMGN：/{chain}/token/{ca}；Debot / Gungnir：/token/{chain}/{ca}
+    const debot = chartJumpHostKind() === "debot";
+    const match = debot
+      ? location.pathname.match(/\/token\/[^/?#]+\/([^/?#]+)/)
+      : location.pathname.match(/\/token\/([^/?#]+)/);
     if (!match) return "";
     let segment = match[1];
     try {
@@ -9961,7 +9993,8 @@
     } catch (_dec) {
       // ignore
     }
-    return gmgnNormalizeTokenId(segment.split("_")[0]);
+    const parts = segment.split("_");
+    return gmgnNormalizeTokenId(debot ? parts[parts.length - 1] : parts[0]);
   }
 
   function gmgnTradingViewFrame() {
@@ -10464,8 +10497,10 @@
     box.style.zIndex = "3";
   }
 
+  // Debot / Gungnir 同样是 TradingView iframe + chartWidget（2026-12-31 js-mcp）：取数按 countBack 不截断、
+  // 支持 1S/5S/15S/30S 秒级，所以周期阶梯、翻历史、摆视口整套复用。
   function installGmgnChartJump() {
-    if (!/(^|\.)gmgn\.ai$/i.test(location.hostname)) return;
+    if (!chartJumpHostKind()) return;
     setInterval(() => {
       try {
         const ca = gmgnTokenIdFromLocation();

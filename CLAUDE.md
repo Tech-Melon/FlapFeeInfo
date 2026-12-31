@@ -538,9 +538,17 @@ TokenItem 字段与 BSC 同套，开 Robinhood 扫卡门禁后三项都能用（
 - **禁止** `chrome.tabs.update` 换地址栏（整页重载很慢）
 - 同一地址：切标签 / 轮询 / `clipboardchange` **不重复跳**；仅页内 copy/cut/writeText 可再跳，且 2.5s 内不连跳
 
-可选「复制即搜」（默认关，完整包独立区块，**仅 GMGN**）：与跳转 K 线**共用一条剪切板通道**（页内 copy/cut + `clipboardchange` + 前台轮询；**offscreen 同样分流**）。读到内容后三分流：文中第一个 EVM/Sol 地址且 search_v3 确认为代币 → 跳 K 线（若已开）；整段短文本且字数在设定范围内 → 切到已开的 GMGN 标签并打开搜索、填入 `input[name=new-search-input]`；钱包地址 / 超范围 / 含空格 / 网址 → **不跳不搜**。不必先点 GMGN。两个开关独立，但只挂一套监听。同一段只处理一次，再复制才再动。默认 2–8 字，上下限可单独改（1–32）。字数按 Unicode 字形计：**中文一字 = 英文一字母 = 1**（`生米`=2，`PEPE`=4）。剥前缀 `$`/`@`/包裹引号。开启同样要确认 + `clipboardRead`；与跳转共用权限、offscreen 与 `clipJump.seen.v1` 去重，两个都关才撤回权限 / 关掉 offscreen。
+可选「复制即搜」（默认关，完整包独立区块，**GMGN 或 Debot 二选一**，下面以 GMGN 为例；Debot 见本节末表）：与跳转 K 线**共用一条剪切板通道**（页内 copy/cut + `clipboardchange` + 前台轮询；**offscreen 同样分流**）。读到内容后三分流：文中第一个 EVM/Sol 地址且 search_v3 确认为代币 → 跳 K 线（若已开）；整段短文本且字数在设定范围内 → 切到已开的 GMGN 标签并打开搜索、填入 `input[name=new-search-input]`；钱包地址 / 超范围 / 含空格 / 网址 → **不跳不搜**。不必先点 GMGN。两个开关独立，但只挂一套监听。同一段只处理一次，再复制才再动。默认 2–8 字，上下限可单独改（1–32）。字数按 Unicode 字形计：**中文一字 = 英文一字母 = 1**（`生米`=2，`PEPE`=4）。剥前缀 `$`/`@`/包裹引号。开启同样要确认 + `clipboardRead`；与跳转共用权限、offscreen 与 `clipJump.seen.v1` 去重，两个都关才撤回权限 / 关掉 offscreen。
 
-可选「文章重点样式」（默认关，完整包独立区块）：源自微博监控 `formatAiText` 的阅读强调（引号 / `$ticker` / 大写缩写 / 百分比 / 中英实体）。圆角胶囊；引号后固定跟「复制」。中文实体三通道（`0.7.54`）：词典整词（≥3 字）、Segmenter 单字碎片合并（重建未登录词：美联储/鲍威尔/比特币/降息）、音译字连串（卡尔达舍夫/泽连斯基）；内置词表 + 自定义词为最高优先兜底。英文：驼峰/全大写/句中首字母大写专名；**句首大写不算信号**（短推文或紧跟第二个大写词的全名除外），全名跨空格合并（Bill Gates）。`@handle` 与金额不标；孤词抑制只作用于大写/百分比/$ 等形态类命中。只对已填站点注入：主机名覆盖全站，带路径（如 `debot.ai/popout/xTracker`）只作用于该路径前缀。
+可选「文章重点样式」（默认关，完整包独立区块）：源自微博监控 `formatAiText` 的阅读强调（引号 / `$ticker` / 大写缩写 / 百分比 / 中英实体）。圆角胶囊；引号后固定跟「复制」。中文实体三通道（`0.7.54`）：词典整词（≥3 字）、Segmenter 单字碎片合并（重建未登录词：美联储/鲍威尔/比特币/降息）、音译字连串（卡尔达舍夫/泽连斯基）；内置词表 + 自定义词为最高优先兜底。英文：驼峰/全大写/句中首字母大写专名；**句首大写不算信号**（短推文或紧跟第二个大写词的全名除外），全名跨空格合并（Bill Gates）。`@handle` 与金额不标；孤词抑制只作用于大写/百分比/$ 等形态类命中。只对已填站点注入：主机名覆盖全站，带路径（如 `debot.ai/popout/xTracker`）只作用于该路径前缀。GMGN / Debot 只扫推文正文（GMGN `CollapsibleTextContent` / `div.whitespace-pre-line…`；Debot `[data-twitter-token-address-card] div > span[style*=pre-wrap]`，含中文译文），交易页其它 DOM 不碰，所以 Debot 填 `debot.ai` 也覆盖首页侧栏和 K 线页推文（0.9.41 前 Debot 选择器一个都对不上、交易页要写路径）。
+
+Debot 对齐（0.9.41，js-mcp 2026-12-31）：
+
+| 功能 | Debot 现状 | 插件做法 |
+|------|-----------|----------|
+| 复制即搜 | 顶栏搜索是 `header [role=button]`（文字「搜索代币」），不再是 readOnly input；弹窗 `.MuiModal-root` 里 `input[placeholder*=搜索代币]` | 点顶栏按钮，找不到就发 `/` 快捷键 |
+| 覆盖网站 CA 样式 | 推文里识别出的 CA 是卡片内 `<a>`（href `#` 或 `/token/bsc/{id}_{ca}`），悬浮弹 MUI Tooltip（复制 / 推特搜 / Debot 搜），点击进 K 线 | 整段文字是地址的 `a` 打 `data-flap-host-ca="1"`，与 GMGN `[data-ca]` 同一套：黄底、挡悬浮、点击只复制 |
+| K 线「✦创建」 | 同为 TradingView iframe + `chartWidget`；`/api/market/v4` 按 `countBack` 取数不截断，支持 1S/5S/15S/30S | 整套复用；创建时间读 `/api/dashboard/token/detail` 的 `meta.creation_timestamp`；路径 `/token/{chain}/{ca}` |
 
 ---
 
@@ -1161,6 +1169,7 @@ python tools/ctl.py watchdog-run
  - `0.8.250`：`fee-core.js` 共享纯逻辑（平台注册表 + 单位换算/纯金库/篮子/尾号规则/复用状态机），`tests/` 17 项样本+结构守护，打包前必跑；平台只在 page-hook 判定，content 以 `entry.platform` 为准；金库屏蔽「纯金库不屏蔽」选项（`keepPureTaxVault`）；Long.xyz 预留（GMGN 带 `tax_allocation` 才画，点击 app.long.xyz）；厨师/慈善/回流箭头与底池同名（`💛→MRNAB`→`💛→MRNA`）；bootstrap 发金库 prefs 不再丢 `hideGenius`
  - `0.8.251`：资金接收白名单同时认 `marketing_recipients` / Dev / founder。host-fee 与 `/modes` 的 hide-addrs 不再绕过白名单；`hideAddrSet` 在有完整税字段时按当前名单重判，名单变化清空集合。尾号与金库不豁免
  - `0.8.252`：资金接收白名单每条地址可写备注（`allow[].note`，最多 32 字）。备注只给自己看，不参与匹配；只改备注不推页面、不清 `hideAddrSet`
+ - `0.9.41`：Debot 对齐 GMGN（复制即搜打开新版顶栏搜索、覆盖 CA 样式、文章重点样式只扫推文、K 线「✦创建」）；修 GMGN「✦创建」不动（K 线改拉 `token_full_info`，创建时间字段是 `create_timestamp`）、GMGN 英文推文重点词看不清（CSS `!important` 少分号）。`HOOK_VER` 297
  - `0.9.25`：GMGN 战壕改推 `tax_allocation_v2`（`s_txa`，`token_feature_v2:true`，不再带 `s_tal`），资金接收屏蔽失效。fee-core `gmgnTalV2ToV1` / `gmgnPickTal` / `gmgnHasTal` 照 GMGN `OL()` 转回 v1，对以后的 `vN` 取最大版本，page-hook / content 不再直接读 `s_tal` / `tax_allocation`（测试守护）。战壕扫卡：修 `isGmgnTrenchMisplacedBadge` 每轮误判重挂、常态扫描 12ms 切片、新卡 / host-fee 补画挪到帧后合并、徽章补画共享 rAF 队列每帧 6ms。`CORE_VER` 15，`HOOK_VER` 291
  - `0.9.24`：GMGN 搜索行只认站内代币链接（`isGmgnSiteTokenLink`：相对 `/bsc/token/…` 或 `gmgn.ai`）。官网填 `dex.coinmarketcap.com/token/bsc/<CA>` 时不再被 Debot 路由选择器当成一张卡、在官网图标旁多画一枚
  - `0.9.23`：GMGN 钱包详情弹窗禁徽章（`isGmgnWalletModalNode`：`[data-testid="page-modal-wallet-content"]`，行级兜底 `recent-pnl-watch-star`；`computeBadgeMountForbidden` 与 `collectOpenDialogRoots` 最先判断）。搜索弹层挂载兜底：先找到短地址再动徽章，全部失败时 `feeOverlayPos="inline"` 走普通排版。搜索框徽章位置可选 L（默认）/ MC / V 上方（`flapFeeInfo.searchBadgePos.v1`，`placeGmgnOverlayBadgeAboveHead`，选的列没有时退回 L）
@@ -1244,7 +1253,7 @@ python tools/ctl.py watchdog-run
 - 新创建重复代号：`flapFeeInfo.symbolDupMark.v1` = `{ enabled, waitDup:true, windowMin:5, color:"#facc15" }`（默认关；`waitDup` 默认开；session 计数 `symbolDupSeen.v2`，按 CA 合并；排序 `(created 秒 || 首见秒, seq, addr)`，0.9.20 起不用视口 top）
 - 剪切板跳转：`flapFeeInfo.clipJump.v1` = `{ enabled:false, target:"gmgn"|"debot", sites:"both"|"gmgn"|"debot", activeTabOnly:true, reuseSiteTab:false, pageMarkCa:false, overrideHostCa:false }`（默认关；开启需确认 + `clipboardRead` 可选权限）
 - 许可证（可选，默认免费）：`flapFeeInfo.license.v1` = `{ key:"" }`；有 key 时 content 带 `Authorization: Bearer`；Worker `REQUIRE_LICENSE`（`wrangler.jsonc` vars，现网 `"1"`；免费期设 `"0"`）；开启付费时设 `1` 并写入 KV `license:<key>` → `{ exp, plan:"flap", flap_perm?:1 }`；**发卡**：TG Bot `flap_fee` **0.01 BNB/月**（动态尾数 0.009501~0.010100）；详见 `ENABLE_FLAP_MONETIZATION.md`
-- 复制即搜（仅完整包 / 仅 GMGN）：`flapFeeInfo.clipSearch.v1` = `{ enabled:false, minChars:2, maxChars:8 }`（默认关；开启需确认 + `clipboardRead`；与跳转共用 `clipJump.seen.v1` 去重）
+- 复制即搜（仅完整包 / GMGN 或 Debot）：`flapFeeInfo.clipSearch.v1` = `{ enabled:false, minChars:2, maxChars:8, site:"gmgn"|"debot" }`（默认关；开启需确认 + `clipboardRead`；与跳转共用 `clipJump.seen.v1` 去重）
 - 文章重点样式（仅完整包）：`flapFeeInfo.articleStyle.v1` = `{ enabled:false, theme:"dark"|"light", domains, nouns, skips, styles:{ noun|caps|ticker|quote: {enabled, fg, bg} } }`（默认关；`theme` 默认 `dark`；每种高亮可单独开关并改字体色/背景色）
 
 ---

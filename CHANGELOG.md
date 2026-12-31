@@ -2,6 +2,15 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.41**：Debot 功能对齐 GMGN，顺带修两处 GMGN 问题。
+  - **K 线「✦创建 / ↩当前」**（公开包）：
+    - GMGN 修复：按钮点了不动。GMGN K 线页 2026-12 起只拉 `mrwapi/v2/token_full_info`，不再打 `mutil_window_token_info`，创建时间字段也改叫 `create_timestamp`（池子 `main_pool`），`noteGmgnChartCreatedAt` 一直拿不到创建时间。改为在 `collectHostOnlyFromGmgnFullInfo` 入口记录，并认 `create_timestamp` / `main_pool`
+    - Debot 新增：Debot 同样是 TradingView iframe + `chartWidget`，`/api/market/v4` 按 `countBack` 取数不截断，支持 1S/5S/15S/30S，整套复用。创建时间读 `/api/dashboard/token/detail` 的 `meta.creation_timestamp`；`gmgnTokenIdFromLocation` 认 Debot 路径 `/token/{chain}/{ca}`
+    - `HOOK_VER` / `PAGE_HOOK_VER` 297
+  - **复制即搜**（完整包）：Debot 顶栏搜索改成 `header [role=button]`（文字「搜索代币」），原来找 readOnly input 打不开弹窗，复制关键词没反应。改为点这个按钮，找不到就发 `/` 快捷键
+  - **覆盖网站 CA 样式**（完整包）：Debot 社媒监控里的 CA 是卡片内 `<a>`（悬浮弹复制 / 搜索，点击进 K 线）。整段文字是地址的打 `data-flap-host-ca="1"`，与 GMGN `[data-ca]` 同一套黄底、挡悬浮、点击只复制
+  - **文章重点样式**（完整包）：Debot 原选择器（`article` / `[class*=tweet]`）一个都对不上，社媒监控里从来没生效。改为只扫 `[data-twitter-token-address-card] div > span[style*=pre-wrap]`（正文 + 中文译文），并像 GMGN 一样把脏节点限定在推文里、不订阅 characterData；因此去掉「交易页要写路径」的限制。GMGN 修复：英文原文重点词（`span[data-word]`）的 `!important` 拼接少分号，`color` 和圆角整条失效，浅灰字压在青底上看不清
+  - js-mcp 验收：Debot 首页 `openSearchAndFill` 打开弹窗并填入「羊茅」出结果；Debot 社媒监控 246 处胶囊、卡片外 0 处，K 线页标题不变；Debot CA 黄底、点击不跳转不弹 Tooltip；Debot K 线 1 分钟 303ms 落到创建时刻，1 秒档自动换 15 秒、↩当前回到 1 秒实时；GMGN 火羊 K 线 1 分钟落到创建时刻、↩当前恢复；GMGN 英文重点词深色字
 - **0.9.40**：Flap Hook 代币改用 GMGN 源数据直接画 `🔥LP`，不再每枚新币先 ⏳ 再打一次 `/modes`。
   - **调研**（js-mcp 2026-12-31）：GMGN 战壕推送行带 `bonus_category: ["flap_lp_burn"]`，K 线 `token_full_info` 带 `features: [{key:"flap_lp_burn"}]`。抽样 112 行 Flap 尾号币：21 枚带这个标记且都没有 `tax_allocation`，链上 `getTokenHookInfo` 21 枚全是 LP_BURN；87 枚普通税币都不带。0.9.39 每枚新出的 Hook 币先 ⏳ 0.6–1.2s、再打一次 `/modes`
   - **改法**：`Core.gmgnFlapHookKind`（fee-core）认这两个字段。page-hook `gmgnHostFeeFromItem` 对带标记、没有分配的 Flap 尾号币直接出宿主条目 `flap_hook_kind=lp_burn`；content 把它当 `mode=hook` 定案（`hostFeeCanSkipModes` / `isHostFeeEntryPending` 先放行 hook），不画 ⏳、不打 `/modes`。机制参数（费率、销毁节奏）GMGN 没有，悬浮看详情时才补问一次链上（`hookParamsAsked`，每币每标签页一次）。链上 Hook 结果不让宿主条目盖掉；宿主 Hook 条目不让链上空 unknown 盖掉
