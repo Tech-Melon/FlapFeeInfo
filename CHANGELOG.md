@@ -2,6 +2,12 @@
 
 逐版本的实现备注（原先写在 `extension/content.js` 顶部的补丁注释，0.8.250 迁出）。
 面向用户的版本说明见 GitHub Releases；开发约定与完整版本表见 `CLAUDE.md` §10。
+- **0.9.39**：修复 0.9.38 Hook 代币徽章 `🔥LP` 画出来后又变回 ⏳待加载、反复重打 `/modes`。
+  - **现象**（群友截图 + js-mcp 2026-12-31）：战壕里 Hook 币徽章在 `🦋BNB | 🔥LP` 和 `⏳待加载` 之间来回切；`/modes` 对同一枚币（火羊 `…b0ee7777`）每 0.53s 一次，回包都是 `cf-memory` 的 `🔥LP`
+  - **原因**：`hostFeeCanSkipModes` 对链上条目写的是「分配 bps 为 0 = 还要等 /modes」。Hook 代币的分配本来就全是 0，于是链上结果一落进 modeCache 就被当成未完成：`isEntryReadyForDisplay` 为假 → 扫卡画 ⏳ → `tokenNeedsModesFetch` 为真 → 再打 `/modes` → 回 hook → 再判未完成，死循环
+  - **改法**：`hostFeeCanSkipModes` 在「没分配 = 还要等」之前对 `mode=hook` 放行（链上已定案）。测试守护顺序
+  - **Worker**：`HOOK_MODE_MIN_VER` 改成 0.9.39，0.9.38 插件拿回原来的空 unknown，已装 0.9.38 的人不再打风暴。`putKvModes` 漏写 `hook` 字段（别的 isolate 从 KV 读出来没有机制参数）一起补上
+  - js-mcp 验收：战壕 55 秒内 4 枚 Hook 币 ⏳ → `🔥LP` 后不再变回，0 张卡回退；`/modes` 每枚 Hook 币只问一次；K 线顶栏 15 秒内一直是 `🦋BNB | 🔥LP`
 - **0.9.38**：支持 Flap Hook 代币（LP-BURN，徽章 `🦋BNB | 🔥LP`）；完整包的 GMGN 剪切板跳转 K 线恢复站内跳转。
   - **Hook 代币现象**（js-mcp 2026-12-31，火羊 `0xffb1…7777`）：Flap 新出 `newHookToken`，代币本身 0 税，手续费在 Pancake Infinity hook（`0x0000cfc8…f00000`）里收，买卖各 1%。Helper `getTaxTokenInfoV2` 回空，于是 `/modes` 是空 unknown，徽章 `🦋BNB | ❓️未`；GMGN `tax_allocation` 为空、只有合计税 1%
   - **数据**：同一个 Helper（`0x5384…8346`）的 `getTokenHookInfo(token)` → `(source, hookSlot, hook, operator, impl, buyFeeBps, sellFeeBps, protocolShareBps, hookData, extraData)`。普通税币全 0。`hookSlot` 决定机制（flap.sh 前端同一张表）：`0x8484a4…1d00` = LP_BURN（`hookData` = 每轮销毁 bps / 销毁间隔 / 复投间隔 / 最低保留），`0x2172f9…5300` = CAS20。`extraData` 是实时池子状态（已销毁轮次等），不进缓存

@@ -21,7 +21,7 @@
 - **Brew**（`chain=bsc` + `launchpad` 精确 `brew`，尾号常是 **`6666`**）→ 只用 GMGN host-fee，**不打 `/modes`**、不查链。无 `s_tal` 只画底池；有 `s_tal` 再画分配
 - **Four 已迁移底池**（`chain=bsc` + 尾号 **`4444`**）→ 只画底池，**不打 `/modes`**，不画 ❓️ / ⏳。点击 four.meme
 - **Flap CAS20**（`chain=bsc` + 地址前缀 **`0xca52` + 16 个 0**、尾号 `8888`/`7777`，BEP-702 原生代币）→ 没有代币税，只用宿主数据，**不打 `/modes`**，不画 ❓️ / ⏳。徽章 `🦋BNB | CAS20`，点击 `flap.sh/bnb/{ca}`
-- **Flap Hook 代币**（`chain=bsc` + 尾号 `8888`/`7777`，flap.sh 标「HOOK」，0.9.38）→ 代币 0 税，手续费在 Pancake Infinity hook 里收。照常打 `/modes`：后端在同一次 Multicall 里读 Helper `getTokenHookInfo`，Helper 税币信息为空时回 `mode=hook`（`hook{kind, buy/sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`）。LP-BURN 模板徽章 `🦋BNB | 🔥LP`（没见过的模板 `HOOK`），参数在悬浮窗，点击 `flap.sh/bnb/{ca}/hookinfo`。Worker 对 ≤0.9.37 插件把 `hook` 降成原来的空 unknown
+- **Flap Hook 代币**（`chain=bsc` + 尾号 `8888`/`7777`，flap.sh 标「HOOK」，0.9.38）→ 代币 0 税，手续费在 Pancake Infinity hook 里收。照常打 `/modes`：后端在同一次 Multicall 里读 Helper `getTokenHookInfo`，Helper 税币信息为空时回 `mode=hook`（`hook{kind, buy/sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`）。LP-BURN 模板徽章 `🦋BNB | 🔥LP`（没见过的模板 `HOOK`），参数在悬浮窗，点击 `flap.sh/bnb/{ca}/hookinfo`。Worker 对 ≤0.9.38 插件把 `hook` 降成原来的空 unknown（0.9.38 会把全 0 分配当未完成、⏳ 与 🔥LP 来回切，0.9.39 修）。插件里任何「分配为 0 = 还要等 /modes」的判断都要先放行 `mode=hook`
 
 | 展示 | 含义 | 数据来源 |
 |------|------|----------|
@@ -385,7 +385,7 @@ Flap 命名基金（`isVault=false`，收款地址在 v1 `marketingWallet`、v2 
 }
 ```
 
-Hook 代币（0.9.38）：`mode=hook`，分配 bps 全 0，`buy/sell_tax_bps` 是 Hook 手续费，多带 `hook{kind:"lp_burn"|"unknown", buy_fee_bps, sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`（数据来自 Helper `getTokenHookInfo`，`hookSlot` `0x8484a4…1d00` = LP_BURN、`0x2172f9…5300` = CAS20 不改）。后端 Flap 空 unknown 带 `hook_rev`，没有的旧行当 miss 重查一次。Worker 对 `client_ver` < 0.9.38（或不报）的插件把 hook 结果换成空 unknown（`downgradeHookResultsForClient`），否则老插件 `normalizeResult` 回 null、当 missing 一直重试。
+Hook 代币（0.9.38）：`mode=hook`，分配 bps 全 0，`buy/sell_tax_bps` 是 Hook 手续费，多带 `hook{kind:"lp_burn"|"unknown", buy_fee_bps, sell_fee_bps, protocol_share_bps, burn_bps, burn_interval, compound_interval}`（数据来自 Helper `getTokenHookInfo`，`hookSlot` `0x8484a4…1d00` = LP_BURN、`0x2172f9…5300` = CAS20 不改）。后端 Flap 空 unknown 带 `hook_rev`，没有的旧行当 miss 重查一次。Worker 对 `client_ver` < 0.9.39（`HOOK_MODE_MIN_VER`，或不报）的插件把 hook 结果换成空 unknown（`downgradeHookResultsForClient`），否则老插件 `normalizeResult` 回 null、当 missing 一直重试。
 
 FAC（0.9.27）：Flap 金库币结果多带 `risk_level`（`1` = 通过 Flap 安心认证，= taxinfo「通过FAC」）和 `vault_factory`；非金库没有这两个键。三层都不把缺这两个键的旧条目当 miss。插件请求带 `fac_rev`（首次 `null`）/ `fac_need`（≤8），回包多 `fac_rev`、`fac_items[{rev,k:"t"|"f",a,l}]`、`fac_gap`。细节见 CHANGELOG 0.9.27。
 

@@ -1824,6 +1824,9 @@
       return hostZeroQuoteReady(entry);
     }
     if (entry.__needsChain === true) return false;
+    // Flap Hook 代币（0.9.38）：链上已定案，分配本来就全是 0。不能按下面的「没分配 = 还要等」处理，
+    // 否则画完 🔥LP 又回到 ⏳、每 0.5s 重打 /modes。
+    if (entry.mode === "hook") return true;
     if (hostFeeAllocationBps(entry) <= 0) return false;
     // /modes 还没落盘且报价地址不是原生、也没有展示名（另一枚 7777 当底池）→ 继续打。
     if (!hostFeeQuoteReady(entry) && !quoteTokenLooksNative(entry.quote_token || entry.quote_address || "")) {
@@ -23257,7 +23260,9 @@
       poolPrefix: poolPrefixForToken(token || ""),
       buyTax: bpsToPercentLabel(entry.buy_tax_bps),
       sellTax: bpsToPercentLabel(entry.sell_tax_bps),
-      hook: entry.mode === "hook" ? entry.hook || Core.normalizeFlapHook({}) : null,
+      // 缺机制参数时（旧缓存）只显示 Hook 买卖手续费，不编参数。
+      hook: entry.mode === "hook" ? entry.hook || null : null,
+      hookMode: entry.mode === "hook",
       segments: collectTipSegments(entry, token),
       // 悬浮时按最新的 Flap 平台份额重算分配行（徽章文案不变就不会重画）。
       entry,
@@ -23674,7 +23679,7 @@
     // Hook 代币没有代币税：这一行是 Hook 买卖手续费（buy/sell_tax_bps 存的就是它）。
     appendTipKv(
       root,
-      tipT(model.hook ? "hookFee" : "buySell"),
+      tipT(model.hookMode ? "hookFee" : "buySell"),
       `${model.buyTax} / ${model.sellTax}`
     );
     if (model.fac) appendTipKv(root, "🛡️ FAC", tipT("facPass"));
@@ -25232,8 +25237,6 @@
     ) {
       return false;
     }
-    // Hook 条目没带机制参数（悬浮窗 / 点击要用）：当 miss 重打 /modes。
-    if (value.mode === "hook" && !Core.normalizeFlapHook(value.hook)) return false;
     return true;
   }
 
